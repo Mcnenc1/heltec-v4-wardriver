@@ -127,7 +127,7 @@ most this often*. Build it with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.default
 You need ESP-IDF 5.5 (`release/v5.5`).
 
 ```sh
-cd heltec-wardriver
+cd heltec-v4-wardriver
 idf.py set-target esp32s3
 idf.py build
 esptool.py --chip esp32s3 merge_bin -o wardrive-machine-heltec-v4-merged.bin --flash_mode dio --flash_size 4MB \
