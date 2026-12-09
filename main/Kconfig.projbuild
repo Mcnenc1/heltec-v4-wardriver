@@ -1,0 +1,121 @@
+menu "WardriveESP"
+
+config WARDRIVEESP_HELTEC_V4
+    bool "Heltec WiFi LoRa 32 V4 build"
+    default n
+    depends on IDF_TARGET_ESP32S3
+    help
+        Build for the Heltec WiFi LoRa 32 V4 (original V4, ESP32-S3R2; not the V4-R8). The board is not
+        fingerprinted: Vext is switched on, the 128x64 OLED is reset and driven, the PRG button pages the screen
+        (hold for stealth), the white LED flashes on new networks and the battery is read on GPIO 1. Never
+        enable this for another board: it drives GPIO 21, 34-37, 40 and 42 at boot.
+
+config WARDRIVEESP_HELTEC_V4_FLIP
+    bool "Heltec V4: turn the OLED picture 180 degrees"
+    default n
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        For a case that holds the board the other way up.
+
+config WARDRIVEESP_HELTEC_V4_GNSS
+    bool "Heltec V4: power the GNSS connector (L76K kit)"
+    default y
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        Switches on VGNSS (GPIO 34, active low) and holds the L76K out of reset and standby, so Heltec's GNSS kit
+        streams NMEA on GPIO 39. With nothing plugged in this costs nothing; the phone's GPS is used either way.
+
+config WARDRIVEESP_HYBRID_BT
+    bool "Scan Bluetooth between Wi-Fi sweeps (one board does both)"
+    default n
+    help
+        In the Wi-Fi role, run a short Bluetooth LE window every so often and report the devices as WD:BT, as the
+        Bluetooth role does. Wi-Fi pauses during each window. Off: the stock behaviour (one role at a time).
+        The defaults (0.5 s every 4 s) follow JustCallMeKoko's ESP32 Dual Band Wardriver, which interleaves the two
+        on one chip the same way (BLE_SCAN_DURATION 500, SOLO_BLE_INTERVAL_MS 4000).
+
+config WARDRIVEESP_HYBRID_BT_WINDOW_MS
+    int "Hybrid: Bluetooth window length (ms)"
+    default 500
+    range 300 10000
+    depends on WARDRIVEESP_HYBRID_BT
+
+config WARDRIVEESP_HYBRID_BT_PERIOD_MS
+    int "Hybrid: start a Bluetooth window at most this often (ms)"
+    default 4000
+    range 2000 120000
+    depends on WARDRIVEESP_HYBRID_BT
+
+config WARDRIVEESP_GPS_ENABLE
+    bool "GPS receiver (UART NMEA)"
+    default y
+    help
+        Read NMEA sentences from a UART GPS module and stream fixes to the phone as WD:GPS lines, so the
+        wardrive is stamped with the board's position when the phone's own location is stale or denied. A board
+        with nothing wired to the UART just never gets a fix and never advertises the capability, so leaving
+        this on is safe for boards without GPS.
+
+config WARDRIVEESP_GPS_UART_NUM
+    int "GPS UART controller number"
+    default 1
+    range 0 2
+    depends on WARDRIVEESP_GPS_ENABLE
+    help
+        UART peripheral to read the GPS from. Leave UART0 for the console; 1 is a safe default on every target.
+
+config WARDRIVEESP_GPS_RX_GPIO
+    int "GPS RX GPIO (board pin, wired to the module's TX)"
+    default 4
+    depends on WARDRIVEESP_GPS_ENABLE
+    help
+        The GPIO that receives NMEA from the GPS module. Pick a free pin for your board — the default (4) is a
+        general-purpose pin on esp32c3/c5/c6/s3 and avoids the USB-serial-JTAG pins.
+
+config WARDRIVEESP_GPS_TX_GPIO
+    int "GPS TX GPIO (board pin, wired to the module's RX; -1 to disable)"
+    default -1
+    depends on WARDRIVEESP_GPS_ENABLE
+    help
+        Optional — only needed to send configuration to the module. -1 leaves the board's UART TX unconnected,
+        which is right for a receive-only NMEA hookup.
+
+config WARDRIVEESP_GPS_BAUD
+    int "GPS UART baud rate"
+    default 9600
+    depends on WARDRIVEESP_GPS_ENABLE
+    help
+        Most NMEA modules default to 9600.
+
+config WARDRIVEESP_BENCH_TOOLS
+    bool "Bench only: diagnostic commands (pinsense)"
+    default n
+    help
+        Adds `pinsense <gpio>`, which reads a pin with the internal pull-up and pull-down (input only) to tell wired
+        pins from floating ones. Leave off in published builds.
+
+config WARDRIVEESP_BENCH_RING
+    bool "Bench only: drive a WS2812 ring without board detection"
+    default n
+    help
+        For testing the LED effects on a known board before its fingerprint is in board_detect(). Never enable this
+        in a published build: it drives the pin below on every board.
+
+config WARDRIVEESP_BENCH_RING_GPIO
+    int "Bench ring data GPIO"
+    default 23
+    depends on WARDRIVEESP_BENCH_RING
+
+config WARDRIVEESP_BENCH_RING_PIXELS
+    int "Bench ring pixel count"
+    default 6
+    range 1 6
+    depends on WARDRIVEESP_BENCH_RING
+
+config WARDRIVEESP_BENCH_NO_ADV_SETTLE
+    bool "Bench only: advertise the moment Bluetooth is up (no 2 s settle)"
+    default n
+    help
+        Brings back the 1.6.3 timing, when a waiting phone links within about 0.15 s of boot, to reproduce the
+        early-link heap corruption. Never enable this in a published build.
+
+endmenu
