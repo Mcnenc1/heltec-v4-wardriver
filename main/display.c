@@ -1,4 +1,5 @@
-// WardriveESP — 128x32 SSD1306 status screen over I2C (400 kHz): boot splash, live dashboard, alert banners.
+// WardriveESP — 128x32 or 128x64 SSD1306 status screen over I2C (400 kHz): boot splash, live dashboard, alert banners.
+// 128x64 (Heltec WiFi LoRa 32 V4): three pages, cycled by the board's button: dashboard, channels, board.
 // SPDX-License-Identifier: MIT
 
 #include <stdio.h>
@@ -18,7 +19,8 @@
 static const char *TAG = "WardriveESP";
 
 #define W 128
-#define H 32
+#define MAX_H 64
+#define H s_h           // 32 or 64, set by display_set_geometry() before display_start()
 #define ADDR 0x3C
 #define CONTRAST_ON  0xCF
 #define CONTRAST_DIM 0x08
@@ -37,6 +39,9 @@ static volatile bool s_stealth;
 static volatile uint32_t s_alert_since, s_alert_until;
 static char s_alert_label[13];
 static uint32_t s_t0;
+static int s_h = 32;
+static bool s_flip;
+static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board
 
 // AP sightings: unique BSSIDs this session (open-addressed hash set), new ones per second, activity per channel.
 #define SEEN_N 1024
@@ -241,6 +246,146 @@ static void dashboard(const display_status_t *st, uint32_t now) {
     }
 }
 
+// ── 128x64 screens (content inside x 0-126, y 0-62 so the 1-px burn-in shift never clips) ──
+static void hline(int x0, int x1, int y) { for (int x = x0; x <= x1; x++) px(x, y, true); }
+static void frame(int x, int y, int w, int h) {
+    hline(x, x + w - 1, y); hline(x, x + w - 1, y + h - 1);
+    for (int j = y; j < y + h; j++) { px(x, j, true); px(x + w - 1, j, true); }
+}
+
+// Battery glyph (13x7) with the percent to its left, right-aligned at x_right. Returns the leftmost x used.
+static int battery(int x_right, int y, int pct) {
+    int x = x_right - 12;
+    frame(x, y, 12, 7);
+    fill(x + 12, y + 2, 1, 3, true);
+    if (pct >= 0) fill(x + 2, y + 2, (8 * (pct > 100 ? 100 : pct) + 50) / 100, 3, true);
+    char b[12];
+    if (pct < 0) snprintf(b, sizeof(b), "USB");
+    else snprintf(b, sizeof(b), "%d%%", pct);
+    int tx = x - 2 - text_w(b, 1);
+    text(tx, y, b, 1, true);
+    return tx;
+}
+
+static void uptime_str(char *b, size_t n, uint32_t now) {
+    uint32_t up = (now - s_t0) / 1000;
+    if (up < 3600) snprintf(b, n, "%lu:%02lu", (unsigned long)(up / 60), (unsigned long)(up % 60));
+    else snprintf(b, n, "%luh%02lu", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
+}
+
+// Top bar on every page: who holds the board on the left, battery on the right, a rule underneath.
+static void header(const display_status_t *st, uint32_t now) {
+    char buf[24];
+    int left = battery(126, 0, st->batt_pct);
+    if (st->usb) snprintf(buf, sizeof(buf), "USB%s%.13s", st->holder[0] ? " " : "", st->holder);
+    else if (st->ble) snprintf(buf, sizeof(buf), "BT%s%.13s", st->holder[0] ? " " : "", st->holder);
+    else snprintf(buf, sizeof(buf), (now / 600) & 1 ? "NO LINK" : "NO LINK.");
+    int room = (left - 4) / 6;
+    if (room < (int)sizeof(buf) && room >= 0) buf[room] = '\0';
+    text(0, 0, buf, 1, true);
+    hline(0, 126, 9);
+}
+
+static void splash64(uint32_t t) {
+    memset(s_fb, 0, W * H / 8);
+    text_c(4, "WARDRIVE", 2, true);
+    fill(30, 22, 67, 13, true);
+    text_c(25, "MACHINE", 1, false);
+    text_c(40, s_version, 1, true);
+    text_c(50, s_board, 1, true);
+    int sweep = (int)(t * 120 / 1800);
+    if (sweep < 120) fill(sweep, 61, 7, 2, true);
+}
+
+static void dashboard64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    char buf[32];
+    header(st, now);
+
+    // APs in range now, big; beside it the "+N new" ticker and what the radio is doing
+    uint32_t live = st->aps_live;
+    int right = big_number(0, 12, live < 100000 ? live : live / 1000) + 2;
+    if (live >= 100000) { text(right, 19, "K", 1, true); right += text_w("K", 1) + 1; }
+    right += 4;
+    if (right < 44) right = 44;
+    uint32_t then = s_session_at[(now / 1000 + 1) % 10];
+    uint32_t fresh = st->aps_session > then ? st->aps_session - then : 0;
+    if (fresh) snprintf(buf, sizeof(buf), "+%lu NEW", (unsigned long)fresh);
+    else snprintf(buf, sizeof(buf), "APS NOW");
+    text(right, 12, buf, 1, true);
+    if (!strcmp(st->mode, "BT")) snprintf(buf, sizeof(buf), "BT SCAN");
+    else if (st->channel) snprintf(buf, sizeof(buf), "%s CH%u", st->mode, st->channel);
+    else snprintf(buf, sizeof(buf), "%s", st->mode);
+    text(right, 21, buf, 1, true);
+
+    // session totals
+    snprintf(buf, sizeof(buf), "SEEN %lu", (unsigned long)st->aps_session);
+    text(0, 31, buf, 1, true);
+    snprintf(buf, sizeof(buf), "BLE %lu", (unsigned long)st->bt_devices);
+    text(126 - text_w(buf, 1), 31, buf, 1, true);
+    char up[12];
+    uptime_str(up, sizeof(up), now);
+    snprintf(buf, sizeof(buf), "UP %s", up);
+    text(0, 40, buf, 1, true);
+    if (st->captures) snprintf(buf, sizeof(buf), "CAP %lu", (unsigned long)st->captures);
+    else snprintf(buf, sizeof(buf), "%s", st->gps_fix ? "GPS FIX" : (st->ble || st->usb) ? "PHONE GPS" : "");
+    text(126 - text_w(buf, 1), 40, buf, 1, true);
+
+    // 2.4 GHz activity along the bottom (all an ESP32-S3 hears), a cursor under the channel being scanned
+    int cur = act_index(st->channel);
+    for (int i = 0; i < 14; i++) {
+        int x = 1 + i * 9;
+        int h = (s_act[i] + 11) / 12;
+        if (h > 10) h = 10;
+        if (h) fill(x, 60 - h, 7, h, true);
+        else hline(x, x + 6, 59);
+        if (i == cur) fill(x, 61, 7, 1, true);
+    }
+}
+
+// The 2.4 GHz band as fourteen tall bars, numbered, the scanned channel boxed.
+static void channels64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    header(st, now);
+    text(0, 12, "2.4 GHZ ACTIVITY", 1, true);
+    int cur = act_index(st->channel);
+    for (int i = 0; i < 14; i++) {
+        int x = 1 + i * 9;
+        int h = (s_act[i] * 30 + 249) / 250;
+        if (h > 30) h = 30;
+        if (h) fill(x, 52 - h, 7, h, true);
+        else hline(x, x + 6, 51);
+        if (i == cur) frame(x - 1, 21, 9, 33);
+    }
+    // the three channels that don't overlap, and the last one
+    static const uint8_t LABEL[] = { 1, 6, 11, 14 };
+    for (size_t k = 0; k < sizeof(LABEL); k++) {
+        char n[4];
+        snprintf(n, sizeof(n), "%u", LABEL[k]);
+        int cx = 1 + (LABEL[k] - 1) * 9 + 3;
+        text(cx - text_w(n, 1) / 2, 55, n, 1, true);
+    }
+}
+
+static void board64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    char buf[32], up[12];
+    header(st, now);
+    text(0, 12, s_board, 1, true);
+    snprintf(buf, sizeof(buf), "FW %s", s_version);
+    text(0, 21, buf, 1, true);
+    if (st->batt_mv > 0) snprintf(buf, sizeof(buf), "BATT %d.%02dV %d%%", st->batt_mv / 1000, (st->batt_mv % 1000) / 10,
+                                  st->batt_pct < 0 ? 0 : st->batt_pct);
+    else snprintf(buf, sizeof(buf), "BATT NONE (USB)");
+    text(0, 30, buf, 1, true);
+    uptime_str(up, sizeof(up), now);
+    snprintf(buf, sizeof(buf), "UP %s  CAP %lu", up, (unsigned long)st->captures);
+    text(0, 39, buf, 1, true);
+    snprintf(buf, sizeof(buf), "UNIQUE %lu", (unsigned long)s_unique);
+    text(0, 48, buf, 1, true);
+    text(0, 56, "TAP:PAGE  HOLD:DARK", 1, true);
+}
+
 // Firmware update: "FLASHING" over the big percent, a striped bar filling underneath with a bright gap running
 // through what's done (it keeps moving while bytes arrive), "KEEP POWER" beside the number. Installing blinks.
 static void update_screen(const display_status_t *st, uint32_t now) {
@@ -270,9 +415,9 @@ static void update_screen(const display_status_t *st, uint32_t now) {
 
 static void alert(uint32_t now) {
     memset(s_fb, 0, W * H / 8);
-    fill(0, 0, 127, 31, true);
+    fill(0, 0, 127, H - 1, true);
     int s = text_w(s_alert_label, 3) <= 120 ? 3 : text_w(s_alert_label, 2) <= 120 ? 2 : 1;
-    text((127 - text_w(s_alert_label, s)) / 2, (31 - 7 * s) / 2, s_alert_label, s, false);
+    text((127 - text_w(s_alert_label, s)) / 2, (H - 1 - 7 * s) / 2, s_alert_label, s, false);
     (void)now;
 }
 
@@ -311,14 +456,22 @@ static void display_task(void *arg) {
         bool alerting = !st.ota && (int32_t)(s_alert_until - now) > 0;   // an update's screen outranks alerts
         if (st.ota) {
             if (inverted) { inverted = false; cmd1(0xA6); }
+            int oy = s_oy;
+            if (H == 64) { memset(s_fb, 0, W * H / 8); s_oy += 16; }   // the 32-row screen, centred
             update_screen(&st, now);
+            s_oy = oy;
         } else if (alerting) {
             alert(now);
             bool inv = ((now - s_alert_since) / ALERT_BLINK_MS) & 1;   // starts with the LED alert, flips in step
             if (inv != inverted) { inverted = inv; cmd1(inv ? 0xA7 : 0xA6); }
         } else {
             if (inverted) { inverted = false; cmd1(0xA6); }
-            if (now - s_t0 < 2000) splash(now - s_t0);
+            if (H == 64) {
+                if (now - s_t0 < 2000) splash64(now - s_t0);
+                else if (s_page == 1) channels64(&st, now);
+                else if (s_page == 2) board64(&st, now);
+                else dashboard64(&st, now);
+            } else if (now - s_t0 < 2000) splash(now - s_t0);
             else dashboard(&st, now);
         }
         bool want_dim = !alerting && !st.ota && now - last_linked > IDLE_DIM_MS;
@@ -367,27 +520,42 @@ void display_release(void) {
 
 void display_start(const char *board, const char *version, display_fill_fn fill_fn) {
     if (!s_dev || s_task) return;
-    s_fb = calloc(1, W * H / 8);
-    s_sent = malloc(W * H / 8);
+    s_fb = calloc(1, W * MAX_H / 8);
+    s_sent = malloc(W * MAX_H / 8);
     s_seen = calloc(SEEN_N, sizeof(uint32_t));
     if (!s_fb || !s_sent || !s_seen) {
         free(s_fb); free(s_sent); free(s_seen); s_fb = s_sent = NULL; s_seen = NULL;
         ESP_LOGW(TAG, "display: no memory");
         return;
     }
-    memset(s_sent, 0xFF, W * H / 8);   // forces the first full frame
+    memset(s_sent, 0xFF, W * MAX_H / 8);   // forces the first full frame
     s_board = board; s_version = version; s_fill = fill_fn;
-    // SSD1306 128x32 (multiplex 32, sequential COM pins), page addressing, mounted upside down (segment remap + COM
-    // scan reversed), charge pump on.
-    static const uint8_t INIT[] = { 0xAE, 0xD5, 0x80, 0xA8, 0x1F, 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x02, 0xA1, 0xC8,
-                                    0xDA, 0x02, 0x81, CONTRAST_ON, 0xD9, 0xF1, 0xDB, 0x40, 0xA4, 0xA6, 0xAF };
+    // SSD1306 128x32 (multiplex 32, sequential COM pins) or 128x64 (multiplex 64, alternative COM pins), page
+    // addressing, segment remap + COM scan reversed (flip: neither), charge pump on. The Heltec V4's SSD1315 takes
+    // the same commands.
+    const uint8_t INIT[] = { 0xAE, 0xD5, 0x80, 0xA8, (uint8_t)(H - 1), 0xD3, 0x00, 0x40, 0x8D, 0x14, 0x20, 0x02,
+                             (uint8_t)(s_flip ? 0xA0 : 0xA1), (uint8_t)(s_flip ? 0xC0 : 0xC8),
+                             0xDA, (uint8_t)(H == 64 ? 0x12 : 0x02), 0x81, CONTRAST_ON, 0xD9, 0xF1, 0xDB, 0x40,
+                             0xA4, 0xA6, 0xAF };
     if (cmds(INIT, sizeof(INIT)) != ESP_OK) { ESP_LOGW(TAG, "display didn't take its setup"); return; }
     s_t0 = now_ms();
     if (xTaskCreate(display_task, "wd_disp", 3072, NULL, 1, &s_task) != pdPASS) { s_task = NULL; return; }
-    ESP_LOGI(TAG, "display: 128x32 SSD1306 running");
+    ESP_LOGI(TAG, "display: 128x%d SSD1306 running", H);
 }
 
 bool display_running(void) { return s_task != NULL; }
+
+void display_set_geometry(int w, int h, bool flip) {
+    (void)w;   // always 128 wide
+    if (s_task) return;
+    s_h = h == 64 ? 64 : 32;
+    s_flip = flip;
+}
+
+void display_next_page(void) {
+    if (!s_task || H != 64) return;
+    s_page = (uint8_t)((s_page + 1) % 3);
+}
 
 void display_alert(const char *label, uint32_t ms) {
     if (!s_task) return;

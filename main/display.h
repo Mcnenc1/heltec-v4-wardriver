@@ -20,6 +20,9 @@ typedef struct {
     bool     ota_installing; // every byte arrived: the board checks the image, installs it and restarts
     uint8_t  ota_pct;        // 0-100 received
     uint32_t ota_kb, ota_total_kb;
+    int      batt_pct;       // battery state of charge, -1 = unknown / none (128x64 panels show it)
+    int      batt_mv;        // battery voltage, 0 = unknown
+    bool     gps_fix;        // the board's own GPS has a fix (128x64 panels show it)
 } display_status_t;
 
 typedef void (*display_fill_fn)(display_status_t *st);
@@ -28,6 +31,11 @@ typedef void (*display_fill_fn)(display_status_t *st);
 bool display_probe(int sda, int scl);
 /// Closes the bus display_probe() opened, when the board turns out not to be one that has this screen.
 void display_release(void);
+/// Panel geometry, before display_start(): 128x32 (default, the Poltergeist's) or 128x64 (the Heltec V4's).
+/// `flip` turns the picture 180 degrees for a panel mounted the other way up.
+void display_set_geometry(int w, int h, bool flip);
+/// 128x64 only: the next of the three pages (dashboard, channels, board). No effect on 128x32.
+void display_next_page(void);
 /// Splash, then the live dashboard on a low-priority task.
 void display_start(const char *board, const char *version, display_fill_fn fill);
 bool display_running(void);

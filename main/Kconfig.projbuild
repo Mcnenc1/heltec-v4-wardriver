@@ -1,5 +1,30 @@
 menu "WardriveESP"
 
+config WARDRIVEESP_HELTEC_V4
+    bool "Heltec WiFi LoRa 32 V4 build"
+    default n
+    depends on IDF_TARGET_ESP32S3
+    help
+        Build for the Heltec WiFi LoRa 32 V4 (original V4, ESP32-S3R2; not the V4-R8). The board is not
+        fingerprinted: Vext is switched on, the 128x64 OLED is reset and driven, the PRG button pages the screen
+        (hold for stealth), the white LED flashes on new networks and the battery is read on GPIO 1. Never
+        enable this for another board: it drives GPIO 21, 34-37, 40 and 42 at boot.
+
+config WARDRIVEESP_HELTEC_V4_FLIP
+    bool "Heltec V4: turn the OLED picture 180 degrees"
+    default n
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        For a case that holds the board the other way up.
+
+config WARDRIVEESP_HELTEC_V4_GNSS
+    bool "Heltec V4: power the GNSS connector (L76K kit)"
+    default y
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        Switches on VGNSS (GPIO 34, active low) and holds the L76K out of reset and standby, so Heltec's GNSS kit
+        streams NMEA on GPIO 39. With nothing plugged in this costs nothing; the phone's GPS is used either way.
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

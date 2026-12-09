@@ -1,5 +1,8 @@
 # Notice
 
+This tree: WardriveESP 1.7.12 with community ports by Lunarhop (StickS3, Cardputer ADV, T-Embed) and the Heltec
+WiFi LoRa 32 V4 port (see PORT.md), all under the same MIT license.
+
 WardriveESP is original software under the MIT license. It contains no GhostESP source code; its BLE UUIDs, frame
 layout and `WD:AP` line format match GhostESP's GhostLink bridge for interoperability only.
 

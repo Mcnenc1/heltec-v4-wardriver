@@ -20,3 +20,12 @@ CONFIG_FATFS_LFN_HEAP=y
 # FATFS sizes its sector buffers by the largest sector it may see: 4 KB by default (flash wear levelling, unused
 # here). SD cards use 512-byte sectors, so each open file and the volume take 512 bytes instead of 4 KB.
 CONFIG_WL_SECTOR_SIZE_512=y
+
+# ── Heltec WiFi LoRa 32 V4 ──
+CONFIG_WARDRIVEESP_HELTEC_V4=y
+CONFIG_WARDRIVEESP_HELTEC_V4_GNSS=y
+# Heltec's GNSS kit (L76K, 9600 baud): module TX -> GPIO 39, module RX <- GPIO 38. The iPhone's GPS is used when
+# nothing is plugged in.
+CONFIG_WARDRIVEESP_GPS_RX_GPIO=39
+CONFIG_WARDRIVEESP_GPS_TX_GPIO=38
+CONFIG_WARDRIVEESP_GPS_BAUD=9600

@@ -1,3 +1,38 @@
+# Heltec WiFi LoRa 32 V4 port
+
+This tree is the StickS3 community port of WardriveESP 1.7.12 (github.com/Lunarhop/wardriveesp-sticks3 @ 7dbd204,
+imported unmodified in the first commit) with the Heltec WiFi LoRa 32 V4 added. The version stays 1.7.12.
+
+## What changed
+
+- `main/Kconfig.projbuild`: `WARDRIVEESP_HELTEC_V4` (the board is fixed at build time; no fingerprinting, because
+  the other S3 probes would drive the Heltec's OLED and LoRa pins), `WARDRIVEESP_HELTEC_V4_FLIP` (OLED 180 degrees),
+  and `WARDRIVEESP_HELTEC_V4_GNSS` (power the GNSS connector).
+- `sdkconfig.defaults`: the Heltec build on; GPS UART on RX 39 / TX 38 @ 9600 (Heltec's L76K GNSS kit).
+- `main/wardrive_bridge.c`:
+  - `BOARD_HELTEC_V4` (`heltec_v4`, "Heltec WiFi LoRa 32 V4") in the board table and the S3 pickable list (so
+    `board heltec_v4` works on a generic S3 build too).
+  - `heltec_v4_probe()`: Vext (GPIO 36) low, GNSS power (34 low, 40 / 42 high), OLED reset pulse on 21, then the
+    existing SSD1306 probe on SDA 17 / SCL 18.
+  - `heltec_battery()`: ADC1 channel 0 (GPIO 1) at 2.5 dB with curve-fitting calibration, the divider switched in
+    by ADC_CTRL (GPIO 37) only while measuring, x5.121 (Meshtastic's measured ratio), LiPo curve to percent.
+    `battery_read()` uses it on this board. The health task polls it every 30 s.
+  - `heltec_ui_task()`: PRG (GPIO 0): a tap ends an alert and pages the screen, a 1.2 s hold toggles stealth
+    (through the existing `on_touch` handler, so it's saved like `led stealth`). The white LED (GPIO 35) flashes
+    on new APs and blips every 4 s, dark in stealth.
+  - `display_fill()` built for the S3 as well as the C5, with battery and GPS fix.
+  - `board_pin_busy()`: the Heltec's own pins (PRG, battery, LoRa SPI + front end, OLED, LED, Vext, ADC_CTRL, GNSS
+    control) are kept from the GPS probe.
+  - Listed as first-party in `board_caps_set()` (`board=generic model=heltec_v4`). Advertised as having a screen.
+  - `led` alerts from the app are accepted when the only output is the OLED.
+- `main/display.c` / `display.h`: 128x64 support (`display_set_geometry`), with height-dependent multiplex and
+  COM pins and an optional 180-degree flip. New 128x64 splash, dashboard, channel and board pages
+  (`display_next_page`), and a battery glyph. The 128x32 Poltergeist screens are unchanged. Alerts fill whichever
+  panel height. The firmware-update screen is centred on 64 rows.
+- `main/CMakeLists.txt`: `esp_adc`.
+
+---
+
 # WardriveESP for the M5Stack StickS3
 
 A community port of RocketGod's [WardriveESP](https://rocketgod.dev/WardriveESP/) 1.7.12 (MIT),

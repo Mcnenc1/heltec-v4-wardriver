@@ -57,6 +57,9 @@
 #include "soc/uart_pins.h"
 #if CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32C6 || CONFIG_IDF_TARGET_ESP32S3
 #include "driver/i2c_master.h"
+#include "esp_adc/adc_oneshot.h"
+#include "esp_adc/adc_cali.h"
+#include "esp_adc/adc_cali_scheme.h"
 #include "driver/rmt_tx.h"
 #include "esp_random.h"
 #endif
@@ -2610,7 +2613,7 @@ typedef enum { BOARD_NONE = 0, BOARD_CRUMB, BOARD_GHOSTBOARD, BOARD_POLTERGEIST,
                BOARD_BISCUIT_PRO, BOARD_BISCUIT_ULTRA, BOARD_BISCUIT_DUAL, BOARD_KOKO_V8,
                BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C6_LCD147,
                BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_LILYGO_TDISPLAY_C5,
-               BOARD_CARDPUTER_ADV, BOARD_TEMBED_CC1101, BOARD_STICKS3 } board_t;
+               BOARD_CARDPUTER_ADV, BOARD_TEMBED_CC1101, BOARD_STICKS3, BOARD_HELTEC_V4 } board_t;
 typedef struct { const char *id, *name; int led_gpio, pixels; } board_def_t;
 static const board_def_t BOARDS[] = {
     [BOARD_NONE]          = { NULL, "generic", -1, 0 },
@@ -2647,6 +2650,8 @@ static const board_def_t BOARDS[] = {
     // M5Stack StickS3: ESP32-S3, told apart by its M5PM1 (0x2050) and BMI270 (0x24) on I2C 47/48 (sticks3_probe).
     // 135x240 ST7789P3, driven landscape 240x135; KEY1 (GPIO 11) pages the dashboard.
     [BOARD_STICKS3] = { "sticks3", "M5Stack StickS3", -1, 0 },
+    // Heltec WiFi LoRa 32 V4 (ESP32-S3R2, 16 MB): 128x64 SSD1315 OLED, PRG button, white LED, battery divider.
+    [BOARD_HELTEC_V4] = { "heltec_v4", "Heltec WiFi LoRa 32 V4", -1, 0 },
 };
 static board_t s_board = BOARD_NONE;
 static bool board_is_awok(void) { return s_board == BOARD_AWOK_DUAL_C5; }
@@ -2922,7 +2927,7 @@ __attribute__((unused)) static void on_touch(lcd_touch_ev_t ev) {
 
 // `led <event> [rrggbb] [seconds]`, `led bright <0-100>`, `led stealth on|off`, `led` alone for the state.
 static void cmd_led(const char *arg) {
-    if (!s_led_n && !lcd_running()) { send_line("no LED ring on this board"); return; }   // a screen takes alerts too
+    if (!s_led_n && !lcd_running() && !display_running()) { send_line("no LED ring on this board"); return; }   // a screen takes alerts too
     char ev[12] = "", a1[16] = "", a2[16] = "", a3[16] = "", a4[16] = "";
     sscanf(arg, "%11s %15s %15s %15s %15s", ev, a1, a2, a3, a4);
     if (!strcmp(ev, "alert")) {   // `led alert <pattern> <rrggbb> [seconds] [label]`: same as `led <pattern> ...`
@@ -2983,6 +2988,129 @@ static void led_start(int gpio, int pixels) { (void)gpio; (void)pixels; }
 static void led_apply(int gpio, int pixels) { (void)gpio; (void)pixels; }
 static void led_storm(void) {}
 static void cmd_led(const char *arg) { (void)arg; send_line("no LED ring on this board"); }
+#endif
+
+#if CONFIG_IDF_TARGET_ESP32S3
+// ─── Heltec WiFi LoRa 32 V4 ───────────────────────────────────────────────
+// Pins from Heltec's V4 pin table (wiki), cross-checked against Meshtastic's heltec_v4 variant (original V4 with the
+// ESP32-S3R2; the V4-R8 is a different board with a different pinout). Driven only in a Heltec V4 build
+// (CONFIG_WARDRIVEESP_HELTEC_V4) or when the board was picked by hand with `board heltec_v4`.
+#define HV4_VEXT      36   // Vext switch, active low: powers the OLED (and the LoRa front end's boost)
+#define HV4_OLED_SDA  17
+#define HV4_OLED_SCL  18
+#define HV4_OLED_RST  21
+#define HV4_BUTTON     0   // PRG, active low, pulled up on the board
+#define HV4_LED       35   // white LED, active high
+#define HV4_BATT_ADC   1   // ADC1 channel 0, behind a divider
+#define HV4_ADC_CTRL  37   // high connects the divider while measuring
+#define HV4_BATT_MULT_X1000 5121   // divider ratio 4.9, times 1.045 measured on the bench (Meshtastic)
+#define HV4_GNSS_EN   34   // VGNSS_Ctrl, active low: powers the GNSS connector (the optional L76K kit)
+#define HV4_GNSS_RST  42   // L76K reset, active low
+#define HV4_GNSS_STBY 40   // L76K standby: high keeps it awake
+
+static bool s_has_disp;      // the OLED answered once Vext was on
+static bool s_is_heltec;     // the board is a Heltec V4 (build option, or picked by hand)
+
+static void hv4_out(int gpio, int level) {
+    gpio_config_t io = { .pin_bit_mask = 1ULL << gpio, .mode = GPIO_MODE_OUTPUT };
+    gpio_config(&io);
+    gpio_set_level(gpio, level);
+}
+
+/// Power the OLED (and the GNSS connector, when enabled), reset the panel, and look for it on 17/18.
+static bool heltec_v4_probe(void) {
+    hv4_out(HV4_VEXT, 0);
+#if CONFIG_WARDRIVEESP_HELTEC_V4_GNSS
+    hv4_out(HV4_GNSS_EN, 0);
+    hv4_out(HV4_GNSS_STBY, 1);
+    hv4_out(HV4_GNSS_RST, 1);
+#endif
+    vTaskDelay(pdMS_TO_TICKS(50));   // Vext settles
+    hv4_out(HV4_OLED_RST, 0);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    gpio_set_level(HV4_OLED_RST, 1);
+    vTaskDelay(pdMS_TO_TICKS(20));
+    s_has_disp = display_probe(HV4_OLED_SDA, HV4_OLED_SCL);
+    ESP_LOGI(TAG, "Heltec V4: Vext on, OLED %s", s_has_disp ? "found" : "not answering");
+    return true;
+}
+
+// ── battery: ADC1 channel 0 through the divider, enabled by ADC_CTRL only while measuring ──
+static adc_oneshot_unit_handle_t s_hv4_adc;
+static adc_cali_handle_t s_hv4_cali;
+
+/// Resting LiPo voltage to percent, piecewise linear.
+static int lipo_pct(int mv) {
+    static const int16_t T[][2] = { {4200, 100}, {4110, 90}, {4020, 80}, {3950, 70}, {3870, 60}, {3840, 50},
+                                    {3800, 40}, {3770, 30}, {3730, 20}, {3690, 10}, {3610, 5}, {3300, 0} };
+    if (mv >= T[0][0]) return 100;
+    for (size_t i = 1; i < sizeof(T) / sizeof(T[0]); i++)
+        if (mv >= T[i][0]) return T[i][1] + (mv - T[i][0]) * (T[i - 1][1] - T[i][1]) / (T[i - 1][0] - T[i][0]);
+    return 0;
+}
+
+/// Battery voltage and charge. False when nothing plausible reads (no cell: the charger's output floats).
+static bool heltec_battery(int *pct, int *mv) {
+    if (!s_hv4_adc) {
+        adc_oneshot_unit_init_cfg_t uc = { .unit_id = ADC_UNIT_1 };
+        if (adc_oneshot_new_unit(&uc, &s_hv4_adc) != ESP_OK) { s_hv4_adc = NULL; return false; }
+        adc_oneshot_chan_cfg_t cc = { .atten = ADC_ATTEN_DB_2_5, .bitwidth = ADC_BITWIDTH_DEFAULT };
+        adc_oneshot_config_channel(s_hv4_adc, ADC_CHANNEL_0, &cc);
+        adc_cali_curve_fitting_config_t kc = { .unit_id = ADC_UNIT_1, .chan = ADC_CHANNEL_0,
+                                               .atten = ADC_ATTEN_DB_2_5, .bitwidth = ADC_BITWIDTH_DEFAULT };
+        if (adc_cali_create_scheme_curve_fitting(&kc, &s_hv4_cali) != ESP_OK) s_hv4_cali = NULL;
+        hv4_out(HV4_ADC_CTRL, 0);
+    }
+    gpio_set_level(HV4_ADC_CTRL, 1);
+    vTaskDelay(pdMS_TO_TICKS(10));
+    int sum = 0, n = 0;
+    for (int i = 0; i < 16; i++) {
+        int raw, v;
+        if (adc_oneshot_read(s_hv4_adc, ADC_CHANNEL_0, &raw) != ESP_OK) continue;
+        if (s_hv4_cali && adc_cali_raw_to_voltage(s_hv4_cali, raw, &v) == ESP_OK) sum += v;
+        else sum += raw * 1050 / 4095;   // uncalibrated: 2.5 dB tops out near 1.05 V
+        n++;
+    }
+    gpio_set_level(HV4_ADC_CTRL, 0);
+    if (!n) return false;
+    int v = (int)((int64_t)sum / n * HV4_BATT_MULT_X1000 / 1000);
+    if (v < 2800 || v > 4400) return false;
+    *mv = v;
+    *pct = lipo_pct(v);
+    return true;
+}
+
+// ── PRG button and the white LED ──
+// Tap: end an alert and show the next screen page. Hold 1.2 s: stealth on/off (screen and LED dark), saved.
+// The LED flashes once for each batch of new networks and blips every 4 s so you know it's alive; dark in stealth.
+static void heltec_ui_task(void *arg) {
+    (void)arg;
+    gpio_config_t io = { .pin_bit_mask = 1ULL << HV4_BUTTON, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
+    gpio_config(&io);
+    hv4_out(HV4_LED, 0);
+    uint32_t down_at = 0, led_off_at = 0, last_blip = 0, seen = apc_session();
+    bool down = false, held = false;
+    for (;;) {
+        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        bool pressed = gpio_get_level(HV4_BUTTON) == 0;
+        if (pressed && !down) { down = true; held = false; down_at = now; }
+        else if (pressed && down && !held && now - down_at >= 1200) { held = true; on_touch(LCD_TOUCH_STEALTH); }
+        else if (!pressed && down) {
+            down = false;
+            if (!held && now - down_at >= 30) { on_touch(LCD_TOUCH_DISMISS); display_next_page(); }
+        }
+        uint32_t total = apc_session();
+        bool lit = false;
+        if (!s_led_stealth) {
+            if (total != seen) { led_off_at = now + 40; lit = true; }
+            else if (now - last_blip >= 4000) { last_blip = now; led_off_at = now + 8; lit = true; }
+        }
+        seen = total;
+        if (lit) gpio_set_level(HV4_LED, 1);
+        else if ((int32_t)(now - led_off_at) >= 0 || s_led_stealth) gpio_set_level(HV4_LED, 0);
+        vTaskDelay(pdMS_TO_TICKS(20));
+    }
+}
 #endif
 
 #if CONFIG_IDF_TARGET_ESP32C5
@@ -3131,7 +3259,8 @@ static void battery_read(void) {
 #if CONFIG_IDF_TARGET_ESP32S3
     int pct = -1, mv = 0;
     bool had = s_has_batt;
-    s_has_batt = lcd_battery(&pct, &mv);   // the S3 3.5's AXP2101 (false on every other board)
+    if (s_is_heltec) s_has_batt = heltec_battery(&pct, &mv);   // the Heltec V4's divider on GPIO 1
+    else s_has_batt = lcd_battery(&pct, &mv);   // the S3 3.5's AXP2101 (false on every other board)
     if (s_has_batt) { s_batt_pct = pct; s_batt_mv = mv; }
     else s_batt_pct = -1;
     if (s_has_batt != had) send_caps_line();
@@ -3285,6 +3414,10 @@ static bool board_pin_busy(int gpio) {
         static const int8_t S3[] = { 11, 12, 21, 38, 39, 40, 41, 45, 47, 48 };
         for (size_t i = 0; i < sizeof(S3); i++) if (S3[i] == gpio) return true;
     }
+    if (s_board == BOARD_HELTEC_V4) {   // PRG, battery, LoRa radio + front end, OLED, LED, Vext, ADC_CTRL, GNSS control
+        static const int8_t HV4[] = { 0, 1, 2, 5, 7, 8, 9, 10, 11, 12, 13, 14, 17, 18, 21, 34, 35, 36, 37, 40, 41, 42, 46 };
+        for (size_t i = 0; i < sizeof(HV4); i++) if (HV4[i] == gpio) return true;
+    }
     return gpio < 0;
 }
 
@@ -3372,7 +3505,7 @@ static const board_t PICKABLE[] = {
 #elif CONFIG_IDF_TARGET_ESP32C6
     BOARD_GHOSTBOARD, BOARD_WS_C6_LCD147,
 #elif CONFIG_IDF_TARGET_ESP32S3
-    BOARD_CARDPUTER_ADV, BOARD_TEMBED_CC1101, BOARD_STICKS3, BOARD_WS_S3_TOUCH35,
+    BOARD_CARDPUTER_ADV, BOARD_TEMBED_CC1101, BOARD_STICKS3, BOARD_WS_S3_TOUCH35, BOARD_HELTEC_V4,
 #endif
     BOARD_NONE,
 };
@@ -3445,6 +3578,7 @@ static board_t board_detect(void) {
     if (s_has_cardputer) return BOARD_CARDPUTER_ADV;
     if (s_has_tembed) return BOARD_TEMBED_CC1101;
     if (s_has_sticks3) return BOARD_STICKS3;
+    if (s_is_heltec) return BOARD_HELTEC_V4;
     if (s_has_ws35) return BOARD_WS_S3_TOUCH35;
 #endif
 #if CONFIG_IDF_TARGET_ESP32C6
@@ -3555,8 +3689,8 @@ static void sdx_fill(lcd_status_t *st) {
         } \
     } while (0)
 
-#if CONFIG_IDF_TARGET_ESP32C5
-// What the Poltergeist's screen shows, a few times a second.
+#if CONFIG_IDF_TARGET_ESP32C5 || CONFIG_IDF_TARGET_ESP32S3
+// What the Poltergeist's and the Heltec V4's screens show, a few times a second.
 static void display_fill(display_status_t *st) {
     st->channel = s_crumb_ch;
     const char *m = role_name(s_role);
@@ -3568,6 +3702,9 @@ static void display_fill(display_status_t *st) {
     st->bt_devices = s_bt_last;
     st->aps_live = apc_live((uint32_t)(esp_timer_get_time() / 1000));
     st->aps_session = apc_session();
+    st->batt_pct = s_has_batt ? s_batt_pct : -1;
+    st->batt_mv = s_has_batt ? s_batt_mv : 0;
+    st->gps_fix = gps_fix_now();
     OTA_FILL(st);
 }
 
@@ -3610,7 +3747,7 @@ static void board_caps_set(const board_def_t *b) {
         bool newer = b == &BOARDS[BOARD_WS_C6_LCD147] || b == &BOARDS[BOARD_WS_C5_LCD147] ||
                      b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_LILYGO_TDISPLAY_C5] ||
                      b == &BOARDS[BOARD_CARDPUTER_ADV] || b == &BOARDS[BOARD_TEMBED_CC1101] ||
-                     b == &BOARDS[BOARD_STICKS3];
+                     b == &BOARDS[BOARD_STICKS3] || b == &BOARDS[BOARD_HELTEC_V4];
         int n = newer ? snprintf(caps, sizeof(caps), "board=generic model=%s board_name=", b->id)
                       : snprintf(caps, sizeof(caps), "board=%s board_name=", b->id);
         int start = n;
@@ -3636,7 +3773,13 @@ static void board_init(void) {
     lcd_set_mini_pin5(stored_lcd_mode());
     (void)crumb_gauge_probe();   // battery level and the I2C scan, whatever the board turns out to be
     heap_check("boot: after gauge probe");
-    const board_t picked = stored_board();
+    board_t picked = stored_board();
+#if CONFIG_IDF_TARGET_ESP32S3
+#if CONFIG_WARDRIVEESP_HELTEC_V4
+    picked = BOARD_HELTEC_V4;   // a Heltec V4 build: no fingerprinting (the other S3 probes would drive its pins)
+#endif
+    if (picked == BOARD_HELTEC_V4) s_is_heltec = heltec_v4_probe();
+#endif
     if (picked != BOARD_NONE) {
         // Picked by hand: start that board's screen without the fingerprint (its panel may not read back).
         ESP_LOGI(TAG, "board picked by hand: %s", BOARDS[picked].name);
@@ -3761,6 +3904,25 @@ static void board_init(void) {
             if (nvs_get_u8(h, "ledstealth", &v) == ESP_OK) { s_led_stealth = v != 0; lcd_set_stealth(s_led_stealth); }
             nvs_close(h);
         }
+    }
+    if (s_board == BOARD_HELTEC_V4) {
+        battery_read();
+        nvs_handle_t h;   // no ring to load it: the screen and LED take the saved stealth setting themselves
+        uint8_t v;
+        if (nvs_open("iosesp", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, "ledstealth", &v) == ESP_OK) s_led_stealth = v != 0;
+            nvs_close(h);
+        }
+        if (s_has_disp) {
+#if CONFIG_WARDRIVEESP_HELTEC_V4_FLIP
+            display_set_geometry(128, 64, true);
+#else
+            display_set_geometry(128, 64, false);
+#endif
+            display_set_stealth(s_led_stealth);
+            display_start("Heltec V4", FW_VERSION, display_fill);   // the full name is wider than the panel
+        }
+        xTaskCreate(heltec_ui_task, "wd_hv4_ui", 3072, NULL, 2, NULL);
     }
     if (s_board == BOARD_CARDPUTER_ADV || s_board == BOARD_TEMBED_CC1101 || s_board == BOARD_STICKS3) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
@@ -5313,7 +5475,7 @@ static void ext_build(void) {
 #endif
     bool screen = s_board == BOARD_KOKO_V8 || s_board == BOARD_MINI_V3 || s_board == BOARD_AWOK_DUAL_C5 ||
                   s_board == BOARD_POLTERGEIST || s_board == BOARD_WS_C6_LCD147 || s_board == BOARD_WS_C5_LCD147 ||
-                  s_board == BOARD_WS_S3_TOUCH35;
+                  s_board == BOARD_WS_S3_TOUCH35 || (s_board == BOARD_HELTEC_V4 && display_running());
     uint8_t *b = s_ext + 2;
     memset(b, 0, 6);
     s_ext[0] = EXT_UUID16 & 0xFF; s_ext[1] = EXT_UUID16 >> 8;
@@ -5683,7 +5845,7 @@ static void health_task(void *arg) {
         heap_check("health 1 s");
         s_heap_min_seen = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-        if ((s_has_batt || s_board == BOARD_WS_S3_TOUCH35) && now - last_batt >= 30000) { last_batt = now; battery_read(); }   // the I2C gauge only (the S3 3.5: a battery can be plugged in later)
+        if ((s_has_batt || s_board == BOARD_WS_S3_TOUCH35 || s_board == BOARD_HELTEC_V4) && now - last_batt >= 30000) { last_batt = now; battery_read(); }   // the I2C gauge only (the S3 3.5: a battery can be plugged in later)
 #if COPROC
         coproc_tick(now);
 #endif
