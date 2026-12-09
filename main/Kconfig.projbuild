@@ -25,6 +25,25 @@ config WARDRIVEESP_HELTEC_V4_GNSS
         Switches on VGNSS (GPIO 34, active low) and holds the L76K out of reset and standby, so Heltec's GNSS kit
         streams NMEA on GPIO 39. With nothing plugged in this costs nothing; the phone's GPS is used either way.
 
+config WARDRIVEESP_HYBRID_BT
+    bool "Scan Bluetooth between Wi-Fi sweeps (one board does both)"
+    default n
+    help
+        In the Wi-Fi role, run a short Bluetooth LE window every so often and report the devices as WD:BT, as the
+        Bluetooth role does. Wi-Fi pauses during each window. Off: the stock behaviour (one role at a time).
+
+config WARDRIVEESP_HYBRID_BT_WINDOW_MS
+    int "Hybrid: Bluetooth window length (ms)"
+    default 2500
+    range 500 10000
+    depends on WARDRIVEESP_HYBRID_BT
+
+config WARDRIVEESP_HYBRID_BT_PERIOD_MS
+    int "Hybrid: start a Bluetooth window at most this often (ms)"
+    default 8000
+    range 2000 120000
+    depends on WARDRIVEESP_HYBRID_BT
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

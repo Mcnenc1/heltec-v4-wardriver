@@ -30,6 +30,10 @@ imported unmodified in the first commit) with the Heltec WiFi LoRa 32 V4 added. 
   (`display_next_page`), and a battery glyph. The 128x32 Poltergeist screens are unchanged. Alerts fill whichever
   panel height. The firmware-update screen is centred on 64 rows.
 - `main/CMakeLists.txt`: `esp_adc`.
+- Hybrid test image (`WARDRIVEESP_HYBRID_BT`, off by default, on in `sdkconfig.hybrid`): `hybrid_bt_window()` runs a
+  Bluetooth LE discovery window from the Wi-Fi scan task between sweeps (2.5 s at most every 8 s by default), with the
+  Bluetooth role's scan parameters, queue and `WD:BT` lines. The board still reports `mode=wifi`. Wi-Fi is idle during
+  the window.
 
 ---
 

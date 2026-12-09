@@ -1,0 +1,2 @@
+# Hybrid test image: Bluetooth windows between Wi-Fi sweeps (see README)
+CONFIG_WARDRIVEESP_HYBRID_BT=y

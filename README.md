@@ -74,6 +74,27 @@ You'll see the **WARDRIVE MACHINE** splash, then `NO LINK` until a phone links.
    Another route is to export the session CSV (WiGLE 1.6 format) and upload it with the WDG Wars Lite iOS app
    or on the website.
 
+## Wi-Fi and Bluetooth at once (test image)
+
+A WardriveESP board scans Wi-Fi **or** Bluetooth: the app's Bluetooth mode stops Wi-Fi, and each reconnect puts it
+back to Wi-Fi. So with one board the app's **BT** counter stays at 0 unless you switch modes. (The Bluetooth icons on
+Wardrive Go's radar come from the phone's own scan.)
+
+`release/wardrive-machine-heltec-v4-hybrid.bin` makes one Heltec do both. It stays in Wi-Fi mode, and at most every
+8 s, after a Wi-Fi sweep, it listens for Bluetooth LE for 2.5 s. It sends what it hears as the same records Bluetooth
+mode sends. Wi-Fi pauses during each window (about a quarter of the time), so expect somewhat fewer Wi-Fi finds than
+the standard image.
+
+**Testing it.** Flash it like the standard image (address `0x0`), leave the app in Wi-Fi mode and drive.
+
+- **Working:** the app's **BT** counter climbs while the Wi-Fi counts keep rising. The Heltec's **BLE** number
+  updates every window.
+- **Not working:** if BT stays at 0, the app ignores Bluetooth records in Wi-Fi mode. Go back to the standard image
+  (or switch modes in the app).
+
+**Tuning:** `idf.py menuconfig` → WardriveESP → *Hybrid: Bluetooth window length* and *start a Bluetooth window at
+most this often*. Build it with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.hybrid" build`.
+
 ## Make it more of a machine
 
 - **More boards, more coverage.** Wardrive Go can link several boards at once and splits the channels between

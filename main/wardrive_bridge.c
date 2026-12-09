@@ -1094,6 +1094,37 @@ static void send_header(uint8_t sinks) {
     if (sdrun_mounted()) send_runs(sinks);
 }
 
+#if CONFIG_WARDRIVEESP_HYBRID_BT
+// ─── Hybrid Wi-Fi + Bluetooth (Heltec port) ───────────────────────────────
+// One Bluetooth window between Wi-Fi sweeps, every HYBRID_BT_PERIOD_MS: the Wi-Fi role keeps running and the board
+// still says mode=wifi, but WD:BT lines (the same as the Bluetooth role's) go out too, so a single board fills both
+// counters. Wi-Fi is idle during the window (time-sliced, never both radios at once).
+static void hybrid_bt_window(void) {
+    if (!s_bt_up || !s_ble_synced || s_ota_active || !host_linked() || ble_gap_disc_active()) return;
+    if (!s_bt_queue) s_bt_queue = xQueueCreate(BT_QUEUE_LEN, sizeof(bt_rec_t));
+    if (!s_bt_queue) return;
+    struct ble_gap_disc_params p = {
+        .itvl = 0x50, .window = 0x30,   // as the Bluetooth role: leaves room for the phone link
+        .filter_policy = 0, .limited = 0, .passive = 0, .filter_duplicates = 1,
+    };
+    s_bt_window_done = false;
+    s_bt_count = 0;
+    if (ble_gap_disc(s_own_addr_type, CONFIG_WARDRIVEESP_HYBRID_BT_WINDOW_MS, &p, on_disc_event, NULL) != 0) return;
+    bt_rec_t r;
+    uint32_t t0 = (uint32_t)(esp_timer_get_time() / 1000);
+    while (!s_bt_window_done && s_streaming && host_linked() &&
+           (uint32_t)(esp_timer_get_time() / 1000) - t0 < CONFIG_WARDRIVEESP_HYBRID_BT_WINDOW_MS + 1000) {
+        if (xQueueReceive(s_bt_queue, &r, pdMS_TO_TICKS(50)) == pdTRUE) send_bt_line(&r);
+    }
+    if (ble_gap_disc_active()) ble_gap_disc_cancel();
+    for (int i = 1; xQueueReceive(s_bt_queue, &r, 0) == pdTRUE; i++) {
+        send_bt_line(&r);
+        if (i % 4 == 0) vTaskDelay(1);
+    }
+    s_bt_last = s_bt_count;   // the screens' Bluetooth count
+}
+#endif
+
 static void scan_task(void *arg) {
     (void)arg;
     send_header(SINK_ALL);
@@ -1102,6 +1133,9 @@ static void scan_task(void *arg) {
     send_plan_line();
     s_sweeps = 0;
     uint8_t plan[MAX_CHANNELS];
+#if CONFIG_WARDRIVEESP_HYBRID_BT
+    uint32_t last_bt = 0;
+#endif
     while (s_streaming && scan_wanted()) {
         size_t n = plan_copy(plan);
         s_ap_count = 0;   // APs heard this sweep (one record per AP per channel scan)
@@ -1114,6 +1148,10 @@ static void scan_task(void *arg) {
         heap_check("wifi sweep");
         s_last_aps = s_ap_count;
         send_line("WD:STATUS aps=%lu scans=%lu", (unsigned long)s_ap_count, (unsigned long)s_sweeps);
+#if CONFIG_WARDRIVEESP_HYBRID_BT
+        uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+        if (s_streaming && now - last_bt >= CONFIG_WARDRIVEESP_HYBRID_BT_PERIOD_MS) { hybrid_bt_window(); last_bt = now; }
+#endif
     }
     send_line("WD:END reason=stop");
     s_streaming = false;
