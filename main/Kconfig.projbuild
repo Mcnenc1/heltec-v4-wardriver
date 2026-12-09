@@ -31,16 +31,18 @@ config WARDRIVEESP_HYBRID_BT
     help
         In the Wi-Fi role, run a short Bluetooth LE window every so often and report the devices as WD:BT, as the
         Bluetooth role does. Wi-Fi pauses during each window. Off: the stock behaviour (one role at a time).
+        The defaults (0.5 s every 4 s) follow JustCallMeKoko's ESP32 Dual Band Wardriver, which interleaves the two
+        on one chip the same way (BLE_SCAN_DURATION 500, SOLO_BLE_INTERVAL_MS 4000).
 
 config WARDRIVEESP_HYBRID_BT_WINDOW_MS
     int "Hybrid: Bluetooth window length (ms)"
-    default 2500
-    range 500 10000
+    default 500
+    range 300 10000
     depends on WARDRIVEESP_HYBRID_BT
 
 config WARDRIVEESP_HYBRID_BT_PERIOD_MS
     int "Hybrid: start a Bluetooth window at most this often (ms)"
-    default 8000
+    default 4000
     range 2000 120000
     depends on WARDRIVEESP_HYBRID_BT
 

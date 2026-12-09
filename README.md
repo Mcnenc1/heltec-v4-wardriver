@@ -81,9 +81,10 @@ back to Wi-Fi. So with one board the app's **BT** counter stays at 0 unless you 
 Wardrive Go's radar come from the phone's own scan.)
 
 `release/wardrive-machine-heltec-v4-hybrid.bin` makes one Heltec do both. It stays in Wi-Fi mode, and at most every
-8 s, after a Wi-Fi sweep, it listens for Bluetooth LE for 2.5 s. It sends what it hears as the same records Bluetooth
-mode sends. Wi-Fi pauses during each window (about a quarter of the time), so expect somewhat fewer Wi-Fi finds than
-the standard image.
+4 s, after a Wi-Fi sweep, it listens for Bluetooth LE for 0.5 s. It sends what it hears as the same records Bluetooth
+mode sends. That timing is the one JustCallMeKoko's ESP32 Dual Band Wardriver uses to interleave Wi-Fi and Bluetooth
+on one chip. Wi-Fi pauses during each window (about an eighth of the time), so the longest gap between visits to a
+channel is about 2 s.
 
 **Testing it.** Flash it like the standard image (address `0x0`), leave the app in Wi-Fi mode and drive.
 

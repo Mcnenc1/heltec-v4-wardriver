@@ -1,2 +1,5 @@
-# Hybrid test image: Bluetooth windows between Wi-Fi sweeps (see README)
+# Hybrid image: Bluetooth windows between Wi-Fi sweeps (see README).
+# 0.5 s of Bluetooth at most every 4 s, as JustCallMeKoko's ESP32 Dual Band Wardriver does on one chip.
 CONFIG_WARDRIVEESP_HYBRID_BT=y
+CONFIG_WARDRIVEESP_HYBRID_BT_WINDOW_MS=500
+CONFIG_WARDRIVEESP_HYBRID_BT_PERIOD_MS=4000
