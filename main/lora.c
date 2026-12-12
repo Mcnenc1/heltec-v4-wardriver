@@ -151,6 +151,8 @@ static uint32_t s_last_ms;
 static nvs_handle_t s_nvs;
 static bool     s_stored;
 static bool     s_kct;
+static char     s_fail[32];   // why the radio didn't start, for the screen and `lora` ("" = it did)
+#define FAIL(...) snprintf(s_fail, sizeof(s_fail), __VA_ARGS__)
 
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static uint32_t up_s(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
@@ -293,22 +295,38 @@ static bool radio_init(void) {
 
     spi_bus_config_t bc = { .mosi_io_num = P_MOSI, .miso_io_num = P_MISO, .sclk_io_num = P_SCK,
                             .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = 300 };
-    if (spi_bus_initialize(LORA_SPI, &bc, SPI_DMA_CH_AUTO) != ESP_OK) return false;
+    esp_err_t be = spi_bus_initialize(LORA_SPI, &bc, SPI_DMA_CH_AUTO);
+    if (be != ESP_OK) { FAIL("SPI BUS ERR %d", be); return false; }
     spi_device_interface_config_t dc = { .clock_speed_hz = 8 * 1000 * 1000, .mode = 0, .spics_io_num = P_NSS,
                                          .queue_size = 1 };
-    if (spi_bus_add_device(LORA_SPI, &dc, &s_spi) != ESP_OK) { spi_bus_free(LORA_SPI); return false; }
+    if (spi_bus_add_device(LORA_SPI, &dc, &s_spi) != ESP_OK) { FAIL("SPI DEVICE ERR"); spi_bus_free(LORA_SPI); return false; }
 
-    gpio_set_level(P_RST, 0);
-    vTaskDelay(pdMS_TO_TICKS(2));
-    gpio_set_level(P_RST, 1);
-    vTaskDelay(pdMS_TO_TICKS(10));
-    if (!busy_wait(100)) { ESP_LOGW(TAG, "SX1262 stays busy after reset"); goto fail; }
-
-    const uint8_t stby = 0x00;
-    sx_cmd(OP_SET_STANDBY, &stby, 1);
-    uint8_t sw = 0;
-    // After a reset the LoRa sync word registers hold 0x1424: if they don't, nothing is there
-    if (!reg_read(REG_SYNC_HI, &sw) || sw != 0x14) { ESP_LOGW(TAG, "no SX1262 (sync reg 0x%02x)", sw); goto fail; }
+    // Reset and look for the chip, three tries. Present = the version string at 0x0320 starts "SX126", or the LoRa
+    // sync word register holds its reset value 0x14.
+    bool found = false;
+    for (int attempt = 0; attempt < 3 && !found; attempt++) {
+        gpio_set_level(P_RST, 0);
+        vTaskDelay(pdMS_TO_TICKS(5));
+        gpio_set_level(P_RST, 1);
+        vTaskDelay(pdMS_TO_TICKS(20 + attempt * 50));
+        if (!busy_wait(300)) { FAIL("BUSY STUCK HIGH (GPIO13)"); continue; }
+        const uint8_t stby = 0x00;
+        sx_cmd(OP_SET_STANDBY, &stby, 1);
+        uint8_t sw = 0, ver[16] = { 0 };
+        const uint8_t va[2] = { 0x03, 0x20 };
+        sx_read(OP_READ_REG, va, 2, ver, sizeof(ver));
+        reg_read(REG_SYNC_HI, &sw);
+        found = sw == 0x14 || !memcmp(ver, "SX126", 5);
+        if (!found) {
+            char v[9];
+            for (int k = 0; k < 8; k++) v[k] = ver[k] >= 0x20 && ver[k] < 0x7F ? (char)ver[k] : '.';
+            v[8] = '\0';
+            FAIL("NO CHIP SYNC=%02X V=%s", sw, v);
+            ESP_LOGW(TAG, "try %d: no SX1262 (sync 0x%02x, version '%s')", attempt + 1, sw, v);
+        }
+    }
+    if (!found) goto fail;
+    s_fail[0] = '\0';
 
     const uint8_t tcxo[4] = { 0x02 /* 1.8 V */, 0x00, 0x01, 0x40 /* 320 x 15.625 us = 5 ms */ };
     sx_cmd(OP_SET_TCXO, tcxo, 4);
@@ -337,7 +355,7 @@ static bool radio_init(void) {
     sx_cmd(OP_SET_DIO_IRQ, irq, 8);
 
     esp_err_t e = gpio_install_isr_service(0);
-    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) goto fail;
+    if (e != ESP_OK && e != ESP_ERR_INVALID_STATE) { FAIL("GPIO ISR ERR %d", e); goto fail; }
     gpio_set_intr_type(P_DIO1, GPIO_INTR_POSEDGE);
     gpio_isr_handler_add(P_DIO1, dio1_isr, NULL);
     ESP_LOGI(TAG, "SX1262 up, front end %s", s_kct ? "KCT8103L (V4.3)" : "GC1109 (V4.2)");
@@ -753,14 +771,14 @@ bool lora_start(bool (*clock_ok_fn)(void)) {
             s_cap = CAPS[k];
         }
     }
-    if (!s_nodes) { ESP_LOGW(TAG, "no memory for the node table"); return false; }
+    if (!s_nodes) { FAIL("NO MEMORY"); ESP_LOGW(TAG, "no memory for the node table"); return false; }
     s_lock = xSemaphoreCreateMutex();
     if (!s_lock || !radio_init()) {
         ESP_LOGW(TAG, "LoRa radio not started");
         return false;
     }
     store_open();
-    if (xTaskCreate(lora_task, "wd_lora", 4096, NULL, 3, &s_task) != pdPASS) { s_task = NULL; return false; }
+    if (xTaskCreate(lora_task, "wd_lora", 4096, NULL, 3, &s_task) != pdPASS) { FAIL("NO TASK"); s_task = NULL; return false; }
     s_up = true;
     ESP_LOGI(TAG, "listening: Meshtastic %us / MeshCore %us, table %d nodes", s_dwell_s[0], s_dwell_s[1], s_cap);
     return true;
@@ -780,6 +798,8 @@ static void ascii(char *dst, size_t cap, const char *src) {
 
 void lora_get_stats(lora_stats_t *st) {
     memset(st, 0, sizeof(*st));
+    st->built = true;
+    strlcpy(st->fail, s_fail, sizeof(st->fail));
     st->up = s_up;
     st->paused = s_paused;
     st->listening = s_listen;
@@ -869,7 +889,12 @@ static void status_line(lora_emit_fn emit, void *ctx) {
 
 void lora_cmd(const char *arg, lora_emit_fn emit, void *ctx) {
     while (arg && *arg == ' ') arg++;
-    if (!s_up) { emit("WD:LORA up=0 (no LoRa radio answered)", ctx); return; }
+    if (!s_up) {
+        char b[80];
+        snprintf(b, sizeof(b), "WD:LORA up=0 fail=%s", s_fail[0] ? s_fail : "not started");
+        emit(b, ctx);
+        return;
+    }
     if (!arg || !*arg || !strcmp(arg, "status")) { status_line(emit, ctx); return; }
     if (!strcmp(arg, "dump")) {
         char b[384];

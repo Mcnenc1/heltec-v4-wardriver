@@ -393,6 +393,16 @@ static void lora64(const display_status_t *st, uint32_t now) {
     memset(s_fb, 0, W * H / 8);
     char buf[32];
     header(st, now);
+    if (!st->lora_up) {   // the radio didn't start: say why, so it can be fixed
+        text(0, 12, "LORA RADIO NOT", 1, true);
+        text(0, 21, "STARTED", 1, true);
+        const char *f = st->lora_fail[0] ? st->lora_fail : "STARTING...";
+        snprintf(buf, sizeof(buf), "%.21s", f);
+        text(0, 34, buf, 1, true);
+        if (strlen(f) > 21) { snprintf(buf, sizeof(buf), "%.21s", f + 21); text(0, 43, buf, 1, true); }
+        text(0, 56, "SEND A PHOTO OF THIS", 1, true);
+        return;
+    }
     unsigned total = (unsigned)st->lora_mt + st->lora_mc;
     int right = big_number(0, 12, total) + 6;
     if (right < 44) right = 44;
@@ -475,7 +485,7 @@ static void display_task(void *arg) {
 
         memset(&st, 0, sizeof(st));
         if (s_fill) s_fill(&st);
-        s_lora_page = st.lora_up;
+        s_lora_page = st.lora_built;
         if (st.ble || st.usb) last_linked = now;
 
         if (now - last_decay >= 1000) {   // activity fades; a new second's slot starts at zero
@@ -507,7 +517,7 @@ static void display_task(void *arg) {
             if (inverted) { inverted = false; cmd1(0xA6); }
             if (H == 64) {
                 if (now - s_t0 < 2000) splash64(now - s_t0);
-                else if (s_page == 3 && st.lora_up) lora64(&st, now);
+                else if (s_page == 3 && st.lora_built) lora64(&st, now);
                 else if (s_page == 1) channels64(&st, now);
                 else if (s_page == 2) board64(&st, now);
                 else dashboard64(&st, now);

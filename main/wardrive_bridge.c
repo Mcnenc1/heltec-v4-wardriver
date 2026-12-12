@@ -3782,6 +3782,8 @@ static void display_fill(display_status_t *st) {
 #if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
     lora_stats_t ls;
     lora_get_stats(&ls);
+    st->lora_built = ls.built;
+    strlcpy(st->lora_fail, ls.fail, sizeof(st->lora_fail));
     st->lora_up = ls.up;
     st->lora_paused = ls.paused;
     st->lora_listening = ls.listening;

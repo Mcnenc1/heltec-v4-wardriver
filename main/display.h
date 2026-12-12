@@ -24,6 +24,8 @@ typedef struct {
     int      batt_mv;        // battery voltage, 0 = unknown
     bool     gps_fix;        // the board's own GPS has a fix (128x64 panels show it)
     // LoRa wardriving (Heltec V4): a page of its own when lora_up
+    bool     lora_built;      // the firmware has LoRa: its page is shown, with lora_fail when the radio didn't start
+    char     lora_fail[32];
     bool     lora_up, lora_paused, lora_stored;
     char     lora_listening;  // 'M' Meshtastic, 'C' MeshCore, 0 none
     uint16_t lora_mt, lora_mc, lora_ready;

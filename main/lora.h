@@ -9,6 +9,8 @@
 #include <stdint.h>
 
 typedef struct {
+    bool     built;         // this firmware has LoRa
+    char     fail[32];      // why the radio didn't start ("" = it did, or not tried yet)
     bool     up;            // the radio answered and is listening
     bool     paused;        // `lora off`
     char     listening;     // 'M' Meshtastic, 'C' MeshCore, 0 none
