@@ -97,6 +97,7 @@ From Meshtastic's `heltec_v4` variant and its front-end driver:
   - On the V4.3, CTX (GPIO 5) low.
   - On the V4.2, CPS (GPIO 46) low. The PA is never switched on.
 
-**Not yet tested on a board.** The decoders were tested off-device against packets built with Meshtastic's
-official Python protobufs and the default-key AES-CTR, and against MeshCore adverts that heimdall's parser decodes
-the same way. `lora` on the console after boot shows whether the radio came up (`up=1`) and which front end it found.
+**On hardware:** the radio starts and receives packets on a real V4 (after a fix to wait longer after resetting the
+chip, with three tries). If it doesn't start, the LoRa page shows **LORA RADIO NOT STARTED** and the reason. The
+node decoders were tested off-device against packets built with Meshtastic's official Python protobufs and the
+default-key AES-CTR, and against MeshCore adverts that heimdall's parser decodes the same way.

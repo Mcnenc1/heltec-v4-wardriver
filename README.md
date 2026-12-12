@@ -130,10 +130,9 @@ most this often*. Build it with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.default
 - **LoRa radio.** Receive only: this firmware never transmits on LoRa. Use the LoRa SMA antenna (915 MHz) for it.
 - **Screen orientation.** If your case holds the board upside down, enable *Heltec V4: turn the OLED picture 180
   degrees* in `idf.py menuconfig` → WardriveESP, and rebuild.
-- **Tested on hardware:** Wi-Fi, Bluetooth, the hybrid, the screen and the app link. **Not yet tested on a board:**
-  LoRa. Its packet decoding was tested off-device against packets built with Meshtastic's own protobufs and checked
-  with heimdall's MeshCore parser. At boot the serial log (115200 baud) prints `SX1262 up, front end ...`, or
-  `LoRa radio not started` if the radio didn't answer.
+- **Tested on hardware:** Wi-Fi, Bluetooth, the hybrid, the screen and the app link. The LoRa radio starts and
+  receives packets on a real V4. Node decoding was tested off-device against packets built with Meshtastic's own
+  protobufs and checked with heimdall's MeshCore parser. If the radio doesn't start, the LoRa page says why.
 
 ## Build it yourself
 
