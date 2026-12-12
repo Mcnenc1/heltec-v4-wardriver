@@ -29,7 +29,7 @@ typedef struct {
     bool     lora_up, lora_paused, lora_stored;
     char     lora_listening;  // 'M' Meshtastic, 'C' MeshCore, 0 none
     uint16_t lora_mt, lora_mc, lora_ready;
-    uint32_t lora_packets;
+    uint32_t lora_packets, lora_packets_mt, lora_packets_mc;
     char     lora_last[24];   // last node heard ("" = none yet)
     char     lora_last_type;  // 'M' / 'C'
     int16_t  lora_last_rssi;

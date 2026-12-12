@@ -18,6 +18,7 @@ typedef struct {
     uint16_t mt, mc;        // of which Meshtastic / MeshCore
     uint16_t ready;         // nodes with a name, a position and a time: what WDGWars will take
     uint32_t packets;       // packets received with a good CRC
+    uint32_t packets_mt, packets_mc;   // of which on Meshtastic / on MeshCore
     uint32_t crc_errors;
     char     last_name[24]; // the last node heard, display-safe ASCII ("" = none yet)
     char     last_type;     // 'M' / 'C'
@@ -34,5 +35,5 @@ typedef void (*lora_emit_fn)(const char *line, void *ctx);
 bool lora_start(bool (*clock_ok)(void));
 bool lora_running(void);
 void lora_get_stats(lora_stats_t *st);
-/// `lora`, `lora dump`, `lora clear`, `lora on|off`, `lora split <mt_s> <mc_s>`, `lora save`.
+/// `lora`, `lora dump`, `lora recent`, `lora clear`, `lora on|off`, `lora split <mt_s> <mc_s>`, `lora save`.
 void lora_cmd(const char *arg, lora_emit_fn emit, void *ctx);

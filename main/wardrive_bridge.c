@@ -3791,6 +3791,8 @@ static void display_fill(display_status_t *st) {
     st->lora_mc = ls.mc;
     st->lora_ready = ls.ready;
     st->lora_packets = ls.packets;
+    st->lora_packets_mt = ls.packets_mt;
+    st->lora_packets_mc = ls.packets_mc;
     st->lora_stored = ls.stored;
     strlcpy(st->lora_last, ls.last_name, sizeof(st->lora_last));
     st->lora_last_type = ls.last_type;
@@ -4119,7 +4121,7 @@ static void cmd_help(void) {
     }
     if (s_cp_caps[0]) send_line("  coproc        second radio  ·  coproc mode btc|wifi|off  (Bluetooth Classic, Wi-Fi 2.4 GHz)");
 #if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
-    send_line("  lora          LoRa finds  ·  lora dump  ·  lora clear  ·  lora on|off  ·  lora split <mt_s> <mc_s>");
+    send_line("  lora          LoRa finds  ·  lora dump  ·  lora recent  ·  lora clear  ·  lora on|off  ·  lora split <mt_s> <mc_s>");
 #endif
     send_line("  reboot        restart the board");
 }

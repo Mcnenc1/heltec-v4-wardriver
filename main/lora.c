@@ -145,6 +145,15 @@ static bool (*s_clock_ok)(void);
 static volatile bool s_up, s_paused, s_reapply;
 static volatile char s_listen;
 static volatile uint32_t s_pkts, s_crc, s_dropped;
+static volatile uint32_t s_pkts_net[2];   // good packets per network: [0] Meshtastic, [1] MeshCore
+static int s_mt_port;                     // what mt_packet made of the last Meshtastic packet (see recent_add)
+
+// The last packets heard, whatever they were, for `lora recent`: shows what's on the air even when none of it
+// names a node.
+#define RECENT_N 16
+typedef struct { uint32_t ms; char net; int16_t rssi; int8_t snr4; uint8_t len; char desc[44]; } rpkt_t;
+static rpkt_t s_recent[RECENT_N];
+static int s_recent_next, s_recent_count;
 static uint16_t s_dwell_s[2] = { CONFIG_WARDRIVEESP_LORA_MT_SECONDS, CONFIG_WARDRIVEESP_LORA_MC_SECONDS };
 static int      s_last = -1;
 static uint32_t s_last_ms;
@@ -515,11 +524,12 @@ static bool pb_next(pb_t *r, uint32_t *field, uint8_t *wt, uint64_t *v, const ui
 }
 
 static void mt_packet(const uint8_t *b, int len, int16_t rssi, int8_t snr4) {
+    s_mt_port = -1;
     if (len < 16) return;
     uint32_t from = rd32le(b + 4), id = rd32le(b + 8);
     uint8_t flags = b[12], chan = b[13];
     if (!from || from == 0xFFFFFFFF) return;
-    if (flags & 0x10) return;   // came in over MQTT: the node isn't necessarily anywhere near here
+    if (flags & 0x10) { s_mt_port = -2; return; }   // came in over MQTT: the node isn't necessarily anywhere near here
     uint8_t hop_limit = flags & 7, hop_start = flags >> 5;
     uint8_t hops = hop_start && hop_start >= hop_limit ? hop_start - hop_limit : 0xFF;
 
@@ -563,6 +573,7 @@ static void mt_packet(const uint8_t *b, int len, int16_t rssi, int8_t snr4) {
         }
     }
 
+    s_mt_port = portnum;
     uint8_t key[8] = { (uint8_t)(from >> 24), (uint8_t)(from >> 16), (uint8_t)(from >> 8), (uint8_t)from, 0, 0, 0, 0 };
     int i;
     lnode_t *node = sighting(T_MT, key, hops, rssi, snr4, &i);
@@ -693,6 +704,54 @@ static void store_flush(void) {
 
 // ============================================================ the listening task
 
+static const char *mt_port_name(int port) {
+    switch (port) {
+        case -2: return "via MQTT (ignored)";
+        case -1: return "can't decode";
+        case 1:  return "TEXT";
+        case 3:  return "POSITION";
+        case 4:  return "NODEINFO";
+        case 5:  return "ROUTING";
+        case 67: return "TELEMETRY";
+        case 70: return "TRACEROUTE";
+        case 71: return "NEIGHBORINFO";
+        case 73: return "MAP_REPORT";
+        default: return NULL;
+    }
+}
+
+static void recent_add(int p, const uint8_t *b, int len, int16_t rssi, int8_t snr4) {
+    rpkt_t *r = &s_recent[s_recent_next];
+    s_recent_next = (s_recent_next + 1) % RECENT_N;
+    if (s_recent_count < RECENT_N) s_recent_count++;
+    r->ms = now_ms();
+    r->net = PRESETS[p].tag;
+    r->rssi = rssi;
+    r->snr4 = snr4;
+    r->len = (uint8_t)len;
+    if (r->net == 'M') {
+        if (len < 16) { snprintf(r->desc, sizeof(r->desc), "too short"); return; }
+        uint32_t from = rd32le(b + 4);
+        uint8_t flags = b[12], chan = b[13];
+        uint8_t hl = flags & 7, hs = flags >> 5;
+        const char *what = chan != MT_CHANNEL_HASH && s_mt_port == -1 ? "private channel" : mt_port_name(s_mt_port);
+        char port[12];
+        if (!what) { snprintf(port, sizeof(port), "port %d", s_mt_port); what = port; }
+        if (hs && hs >= hl) snprintf(r->desc, sizeof(r->desc), "from=%08lx hops=%d %s", (unsigned long)from, hs - hl, what);
+        else snprintf(r->desc, sizeof(r->desc), "from=%08lx %s", (unsigned long)from, what);
+    } else {
+        static const char *const TYPES[16] = { "REQ", "RESPONSE", "TXT_MSG", "ACK", "ADVERT", "GRP_TXT", "GRP_DATA",
+                                               "ANON_REQ", "PATH", "TRACE", "MULTIPART", "CONTROL", "TYPE_C",
+                                               "TYPE_D", "TYPE_E", "RAW_CUSTOM" };
+        static const char *const ROUTES[4] = { "tflood", "flood", "direct", "tdirect" };
+        if (len < 2) { snprintf(r->desc, sizeof(r->desc), "too short"); return; }
+        uint8_t h = b[0];
+        int off = 1 + (((h & 3) == 0 || (h & 3) == 3) ? 4 : 0);
+        int hops = off < len ? (b[off] & 0x3F) : -1;
+        snprintf(r->desc, sizeof(r->desc), "%s %s hops=%d", TYPES[(h >> 2) & 0x0F], ROUTES[h & 3], hops);
+    }
+}
+
 static void handle_rx(int p) {
     uint8_t st[2] = { 0 }, ps[3] = { 0 };
     static uint8_t buf[256];
@@ -704,9 +763,11 @@ static void handle_rx(int p) {
     int16_t rssi = (int16_t)(-(int)ps[0] / 2);
     int8_t snr4 = (int8_t)ps[1];
     s_pkts++;
+    s_pkts_net[p]++;
     xSemaphoreTake(s_lock, portMAX_DELAY);
     if (PRESETS[p].tag == 'M') mt_packet(buf, len, rssi, snr4);
     else mc_packet(buf, len, rssi, snr4);
+    recent_add(p, buf, len, rssi, snr4);
     xSemaphoreGive(s_lock);
 }
 
@@ -804,6 +865,8 @@ void lora_get_stats(lora_stats_t *st) {
     st->paused = s_paused;
     st->listening = s_listen;
     st->packets = s_pkts;
+    st->packets_mt = s_pkts_net[0];
+    st->packets_mc = s_pkts_net[1];
     st->crc_errors = s_crc;
     st->stored = s_stored;
     if (!s_up) return;
@@ -877,11 +940,12 @@ static void node_json(const lnode_t *n, char *b, size_t cap) {
 static void status_line(lora_emit_fn emit, void *ctx) {
     lora_stats_t st;
     lora_get_stats(&st);
-    char b[200];
-    snprintf(b, sizeof(b), "WD:LORA up=%d listen=%s nodes=%u mt=%u mc=%u ready=%u pkts=%lu crc=%lu split=%u,%u "
+    char b[256];
+    snprintf(b, sizeof(b), "WD:LORA up=%d listen=%s nodes=%u mt=%u mc=%u ready=%u pkts=%lu pkts_mt=%lu pkts_mc=%lu crc=%lu split=%u,%u "
              "store=%s clock=%d fem=%s dropped=%lu", st.up ? 1 : 0,
              st.paused ? "off" : st.listening == 'M' ? "meshtastic" : st.listening == 'C' ? "meshcore" : "none",
-             st.nodes, st.mt, st.mc, st.ready, (unsigned long)st.packets, (unsigned long)st.crc_errors, s_dwell_s[0],
+             st.nodes, st.mt, st.mc, st.ready, (unsigned long)st.packets, (unsigned long)st.packets_mt,
+             (unsigned long)st.packets_mc, (unsigned long)st.crc_errors, s_dwell_s[0],
              s_dwell_s[1], st.stored ? "flash" : "ram", clock_ok() ? 1 : 0, s_kct ? "kct8103l" : "gc1109",
              (unsigned long)s_dropped);
     emit(b, ctx);
@@ -933,6 +997,28 @@ void lora_cmd(const char *arg, lora_emit_fn emit, void *ctx) {
         emit("WD:LORA cleared", ctx);
         return;
     }
+    if (!strcmp(arg, "recent")) {
+        char b[160];
+        xSemaphoreTake(s_lock, portMAX_DELAY);
+        int n = s_recent_count;
+        rpkt_t copy[RECENT_N];
+        for (int k = 0; k < n; k++) copy[k] = s_recent[(s_recent_next - n + k + RECENT_N) % RECENT_N];
+        xSemaphoreGive(s_lock);
+        snprintf(b, sizeof(b), "WD:LORA recent n=%d", n);
+        emit(b, ctx);
+        uint32_t now = now_ms();
+        for (int k = n - 1; k >= 0; k--) {   // newest first
+            const rpkt_t *r = &copy[k];
+            int sn = r->snr4, sa = sn < 0 ? -sn : sn;
+            snprintf(b, sizeof(b), "WD:LORA pkt ago=%lus net=%s rssi=%d snr=%s%d.%02d len=%u %s",
+                     (unsigned long)((now - r->ms) / 1000), r->net == 'M' ? "meshtastic" : "meshcore", r->rssi,
+                     sn < 0 ? "-" : "", sa / 4, (sa % 4) * 25, r->len, r->desc);
+            emit(b, ctx);
+        }
+        snprintf(b, sizeof(b), "WD:LORA end recent");
+        emit(b, ctx);
+        return;
+    }
     if (!strcmp(arg, "save")) { store_flush(); status_line(emit, ctx); return; }
     if (!strcmp(arg, "off")) { s_paused = true; status_line(emit, ctx); return; }
     if (!strcmp(arg, "on")) { s_paused = false; s_reapply = true; status_line(emit, ctx); return; }
@@ -949,7 +1035,7 @@ void lora_cmd(const char *arg, lora_emit_fn emit, void *ctx) {
         status_line(emit, ctx);
         return;
     }
-    emit("WD:LORA error=usage (lora [status|dump|clear|save|on|off|split <mt_s> <mc_s>])", ctx);
+    emit("WD:LORA error=usage (lora [status|dump|recent|clear|save|on|off|split <mt_s> <mc_s>])", ctx);
 }
 
 #else   // no LoRa in this build

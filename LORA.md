@@ -36,7 +36,7 @@ Tap **PRG** to page: dashboard, **LoRa**, channels, board.
 BT Nick iPhone    76%▮
 29   LORA NODES          nodes heard (big), and how they split
      MT 23 MC 6
-READY 17       PKT 412   ready for WDGWars · good packets received
+READY 17   PKT M380 C32  ready for WDGWars · good packets on Meshtastic (M) and MeshCore (C)
 Nick's Node ?            the last node heard (? = a character the font lacks)
 MT -97DBM 12S AGO
 ON MESHTASTIC ▪          which network it's listening to now (dot blinks)
@@ -70,7 +70,8 @@ Over the USB console (115200 baud, no session needed) or in a session:
 
 | Command | |
 |---|---|
-| `lora` | status: listening, nodes (Meshtastic / MeshCore / ready), packets, CRC errors, split, store, front end |
+| `lora` | status: listening, nodes (Meshtastic / MeshCore / ready), packets (total and per network), CRC errors, split, store, front end |
+| `lora recent` | the last 16 packets heard, newest first: network, signal, and what each was (Meshtastic sender and type, or "private channel"; MeshCore packet type, route and hops), including the ones that name no node |
 | `lora dump` | every node as a `WD:LN {json}` line, between `WD:LORA dump ...` and `WD:LORA end` |
 | `lora clear` | forget every node (after you've uploaded them) |
 | `lora off` / `lora on` | stop / start listening |

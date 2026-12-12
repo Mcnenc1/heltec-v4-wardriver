@@ -411,7 +411,11 @@ static void lora64(const display_status_t *st, uint32_t now) {
     text(right, 21, buf, 1, true);
     snprintf(buf, sizeof(buf), "READY %u", st->lora_ready);
     text(0, 31, buf, 1, true);
-    snprintf(buf, sizeof(buf), "PKT %lu", (unsigned long)st->lora_packets);
+    int ready_w = text_w(buf, 1);
+    // packets per network: M on Meshtastic, C on MeshCore (packets that name no node count here too)
+    snprintf(buf, sizeof(buf), "PKT M%lu C%lu", (unsigned long)st->lora_packets_mt, (unsigned long)st->lora_packets_mc);
+    if (ready_w + 6 + text_w(buf, 1) > 126)   // big counts: drop "PKT " so it doesn't run into READY
+        snprintf(buf, sizeof(buf), "M%lu C%lu", (unsigned long)st->lora_packets_mt, (unsigned long)st->lora_packets_mc);
     text(126 - text_w(buf, 1), 31, buf, 1, true);
     if (st->lora_last[0]) {
         snprintf(buf, sizeof(buf), "%.21s", st->lora_last);
