@@ -9,6 +9,9 @@ protocol, so the **Wardrive Go** iPhone app links to it with no pairing.
 The phone supplies the GPS, the map and the uploads (WiGLE, **WDGWars** and Wardrift). The Heltec does the
 scanning that an iPhone can't do: iOS has no Wi-Fi scanning API.
 
+The Heltec also listens on its own **LoRa** radio for Meshtastic and MeshCore nodes, keeps them in flash, and
+`tools/lora_upload.py` sends them to WDGWars. See [LORA.md](LORA.md).
+
 ```
  Heltec V4 ──Bluetooth LE──► iPhone (Wardrive Go) ──► wdgwars.pl / WiGLE
  scans 2.4 GHz Wi-Fi           GPS-stamps every network
@@ -28,6 +31,8 @@ port adds:
 | **Battery** | Read on GPIO 1 every 30 s. Shown on screen and sent to the app (`batt=` / `batt_mv=`) |
 | **GNSS kit (optional)** | Heltec's L76K GNSS add-on is powered and read on GPIO 39. Without it, the iPhone's GPS is used |
 | **App alerts** | Alerts from Wardrive Go (e.g. a notable device) flash full-screen on the OLED |
+| **LoRa wardriving** | The SX1262 listens to Meshtastic and MeshCore (US, receive only), with its own screen page. See [LORA.md](LORA.md) |
+| **Keeps this firmware** | The app's stock updates are refused, so the Heltec features can't be overwritten by accident |
 
 The dashboard shows APs in range now (big number), new APs in the last 10 s, the channel being scanned, the
 session's unique APs, BLE devices, uptime, and a 2.4 GHz activity strip. The top bar shows who is linked and the
@@ -40,8 +45,13 @@ different pinout (Vext on 40, LED on 46). Check the chip marking or Heltec's pro
 
 ## Flash it
 
-The ready-built image is `release/wardrive-machine-heltec-v4-merged.bin`. It is a single file, written at
-address **0x0**.
+The ready-built images are single files, written at address **0x0**:
+
+| Image | What it does |
+|---|---|
+| `release/wardrive-machine-heltec-v4-lora.bin` | **Recommended.** Wi-Fi and Bluetooth at once (the hybrid below) plus LoRa wardriving |
+| `release/wardrive-machine-heltec-v4-hybrid.bin` | Wi-Fi and Bluetooth at once, no LoRa |
+| `release/wardrive-machine-heltec-v4-merged.bin` | The first release: Wi-Fi, or Bluetooth when the app switches modes |
 
 **From a browser (Chrome or Edge):**
 
@@ -56,7 +66,7 @@ If it won't connect, hold **PRG**, tap **RST**, then let go of PRG. That puts th
 ```sh
 pip install esptool
 esptool --chip esp32s3 -p <PORT> erase_flash
-esptool --chip esp32s3 -p <PORT> -b 460800 write_flash 0x0 release/wardrive-machine-heltec-v4-merged.bin
+esptool --chip esp32s3 -p <PORT> -b 460800 write_flash 0x0 release/wardrive-machine-heltec-v4-lora.bin
 ```
 
 `<PORT>` is something like `/dev/cu.usbmodem1101` on a Mac, `/dev/ttyACM0` on Linux, or `COM5` on Windows.
@@ -111,18 +121,19 @@ most this often*. Build it with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.default
 
 ## Good to know
 
-- **Firmware updates from the app.** Wardrive Go offers WardriveESP updates over Bluetooth. Installing one replaces
-  this port with stock WardriveESP. Scanning still works but the screen, button and battery go away. Re-flash
-  this image to get them back. The version stays at 1.7.12, so the app only offers an update once a newer stock
-  release ships.
+- **Firmware updates from the app.** The app's updates are stock WardriveESP, which has no Heltec screen, button,
+  battery or LoRa. From the LoRa image on, the Heltec tells the app it takes no updates (`ota=0`) and refuses any
+  image that isn't a Heltec build (`WD:OTA error=not_heltec_firmware`), so it stays on this firmware. Update it over
+  USB as above. (The older images still accept the app's update; re-flash over USB if one got installed.)
 - **Battery reading without a battery.** With USB only and no cell plugged in, the charger's output can float,
   so the reading may show a number instead of `USB`. Plug in a cell for real readings.
-- **LoRa radio.** It is idle. This firmware doesn't transmit on LoRa.
+- **LoRa radio.** Receive only: this firmware never transmits on LoRa. Use the LoRa SMA antenna (915 MHz) for it.
 - **Screen orientation.** If your case holds the board upside down, enable *Heltec V4: turn the OLED picture 180
   degrees* in `idf.py menuconfig` → WardriveESP, and rebuild.
-- **Untested on hardware.** This build compiles cleanly, and the screen layouts were rendered and checked
-  off-device. Pins come from Heltec's V4 documentation and Meshtastic's `heltec_v4` variant. It has not been run
-  on a physical board yet. The serial log at 115200 baud prints `Heltec V4: Vext on, OLED found` at boot.
+- **Tested on hardware:** Wi-Fi, Bluetooth, the hybrid, the screen and the app link. **Not yet tested on a board:**
+  LoRa. Its packet decoding was tested off-device against packets built with Meshtastic's own protobufs and checked
+  with heimdall's MeshCore parser. At boot the serial log (115200 baud) prints `SX1262 up, front end ...`, or
+  `LoRa radio not started` if the radio didn't answer.
 
 ## Build it yourself
 
@@ -131,8 +142,8 @@ You need ESP-IDF 5.5 (`release/v5.5`).
 ```sh
 cd heltec-v4-wardriver
 idf.py set-target esp32s3
-idf.py build
-esptool.py --chip esp32s3 merge_bin -o wardrive-machine-heltec-v4-merged.bin --flash_mode dio --flash_size 4MB \
+idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.hybrid" build   # the LoRa image; plain `idf.py build` drops the hybrid
+esptool.py --chip esp32s3 merge_bin -o wardrive-machine-heltec-v4-lora.bin --flash_mode dio --flash_size 4MB \
   0x0 build/bootloader/bootloader.bin \
   0x8000 build/partition_table/partition-table.bin \
   0xe000 build/ota_data_initial.bin \
@@ -140,8 +151,9 @@ esptool.py --chip esp32s3 merge_bin -o wardrive-machine-heltec-v4-merged.bin --f
 ```
 
 The Heltec options live in `idf.py menuconfig` → **WardriveESP**: the Heltec V4 build (on by default via
-`sdkconfig.defaults`), the screen flip, and GNSS-kit power. The 4 MB partition layout is kept on purpose, so
-over-the-air updates from the app still fit. It runs fine on the V4's 16 MB flash.
+`sdkconfig.defaults`), the screen flip, GNSS-kit power, keeping this firmware, and the LoRa settings. The 4 MB
+partition layout is kept, with the last 128 KB (`lora`) holding the LoRa finds. It runs fine on the V4's 16 MB
+flash.
 
 ## Where the Heltec changes are
 

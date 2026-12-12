@@ -46,6 +46,67 @@ config WARDRIVEESP_HYBRID_BT_PERIOD_MS
     range 2000 120000
     depends on WARDRIVEESP_HYBRID_BT
 
+config WARDRIVEESP_HELTEC_V4_KEEP_FIRMWARE
+    bool "Heltec V4: keep this firmware (refuse the apps' stock updates)"
+    default y
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        The apps' over-the-air updates are the stock WardriveESP image, which has no Heltec screen, battery
+        gauge or LoRa. With this on the board reports ota=0 (the apps don't offer an update) and refuses any image
+        whose version isn't a Heltec build. Flashing over USB still works.
+
+config WARDRIVEESP_HELTEC_V4_LORA
+    bool "Heltec V4: LoRa wardriving (Meshtastic and MeshCore, receive only)"
+    default y
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        Listens with the board's SX1262 to Meshtastic and MeshCore in turn, keeps every node it hears (name,
+        position, signal, first and last seen) in the "lora" flash partition, and shows them on the screen.
+        `lora dump` hands them to tools/lora_upload.py for WDGWars. The radio never transmits. See LORA.md.
+
+config WARDRIVEESP_LORA_MT_FREQ_KHZ
+    int "LoRa: Meshtastic frequency (kHz)"
+    default 906875
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+    help
+        US LongFast on the default slot. Settings are SF11, 250 kHz, CR 4/5, sync word 0x2B.
+
+config WARDRIVEESP_LORA_MT_SECONDS
+    int "LoRa: seconds on Meshtastic per turn (0 = never)"
+    default 20
+    range 0 600
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+
+config WARDRIVEESP_LORA_MC_FREQ_KHZ
+    int "LoRa: MeshCore frequency (kHz)"
+    default 910525
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+    help
+        The MeshCore app's "USA/Canada (Recommended)" preset.
+
+config WARDRIVEESP_LORA_MC_SF
+    int "LoRa: MeshCore spreading factor"
+    default 7
+    range 5 12
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+
+config WARDRIVEESP_LORA_MC_BW_HZ
+    int "LoRa: MeshCore bandwidth (Hz)"
+    default 62500
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+
+config WARDRIVEESP_LORA_MC_SECONDS
+    int "LoRa: seconds on MeshCore per turn (0 = never)"
+    default 10
+    range 0 600
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+
+config WARDRIVEESP_LORA_MAX_NODES
+    int "LoRa: nodes kept"
+    default 160
+    range 48 400
+    depends on WARDRIVEESP_HELTEC_V4_LORA
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

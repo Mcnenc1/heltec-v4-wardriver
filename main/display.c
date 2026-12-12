@@ -41,7 +41,8 @@ static char s_alert_label[13];
 static uint32_t s_t0;
 static int s_h = 32;
 static bool s_flip;
-static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board
+static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa (after the dashboard)
+static volatile bool s_lora_page;   // the board has LoRa: its page is in the rotation
 
 // AP sightings: unique BSSIDs this session (open-addressed hash set), new ones per second, activity per channel.
 #define SEEN_N 1024
@@ -386,6 +387,43 @@ static void board64(const display_status_t *st, uint32_t now) {
     text(0, 56, "TAP:PAGE  HOLD:DARK", 1, true);
 }
 
+// LoRa wardriving: nodes heard (big), Meshtastic / MeshCore split, how many WDGWars will take, the last one heard,
+// and which network the radio is listening to right now.
+static void lora64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    char buf[32];
+    header(st, now);
+    unsigned total = (unsigned)st->lora_mt + st->lora_mc;
+    int right = big_number(0, 12, total) + 6;
+    if (right < 44) right = 44;
+    text(right, 12, "LORA NODES", 1, true);
+    snprintf(buf, sizeof(buf), "MT %u MC %u", st->lora_mt, st->lora_mc);
+    text(right, 21, buf, 1, true);
+    snprintf(buf, sizeof(buf), "READY %u", st->lora_ready);
+    text(0, 31, buf, 1, true);
+    snprintf(buf, sizeof(buf), "PKT %lu", (unsigned long)st->lora_packets);
+    text(126 - text_w(buf, 1), 31, buf, 1, true);
+    if (st->lora_last[0]) {
+        snprintf(buf, sizeof(buf), "%.21s", st->lora_last);
+        text(0, 40, buf, 1, true);
+        uint32_t a = st->lora_last_age_s;
+        if (a < 60) snprintf(buf, sizeof(buf), "%s %dDBM %luS AGO", st->lora_last_type == 'C' ? "MC" : "MT",
+                             st->lora_last_rssi, (unsigned long)a);
+        else if (a < 3600) snprintf(buf, sizeof(buf), "%s %dDBM %luM AGO", st->lora_last_type == 'C' ? "MC" : "MT",
+                                    st->lora_last_rssi, (unsigned long)(a / 60));
+        else snprintf(buf, sizeof(buf), "%s %dDBM %luH AGO", st->lora_last_type == 'C' ? "MC" : "MT",
+                      st->lora_last_rssi, (unsigned long)(a / 3600));
+        text(0, 48, buf, 1, true);
+    } else {
+        text(0, 40, "NONE HEARD YET", 1, true);
+    }
+    const char *l = !st->lora_up ? "NO LORA RADIO" : st->lora_paused ? "LORA OFF"
+                  : st->lora_listening == 'M' ? "ON MESHTASTIC" : st->lora_listening == 'C' ? "ON MESHCORE" : "LORA IDLE";
+    text(0, 56, l, 1, true);
+    if (st->lora_up && !st->lora_paused && (now / 500) & 1) fill(text_w(l, 1) + 3, 58, 3, 3, true);   // listening
+    if (st->lora_up && !st->lora_stored) text(126 - text_w("RAM", 1), 56, "RAM", 1, true);
+}
+
 // Firmware update: "FLASHING" over the big percent, a striped bar filling underneath with a bright gap running
 // through what's done (it keeps moving while bytes arrive), "KEEP POWER" beside the number. Installing blinks.
 static void update_screen(const display_status_t *st, uint32_t now) {
@@ -437,6 +475,7 @@ static void display_task(void *arg) {
 
         memset(&st, 0, sizeof(st));
         if (s_fill) s_fill(&st);
+        s_lora_page = st.lora_up;
         if (st.ble || st.usb) last_linked = now;
 
         if (now - last_decay >= 1000) {   // activity fades; a new second's slot starts at zero
@@ -468,6 +507,7 @@ static void display_task(void *arg) {
             if (inverted) { inverted = false; cmd1(0xA6); }
             if (H == 64) {
                 if (now - s_t0 < 2000) splash64(now - s_t0);
+                else if (s_page == 3 && st.lora_up) lora64(&st, now);
                 else if (s_page == 1) channels64(&st, now);
                 else if (s_page == 2) board64(&st, now);
                 else dashboard64(&st, now);
@@ -554,7 +594,10 @@ void display_set_geometry(int w, int h, bool flip) {
 
 void display_next_page(void) {
     if (!s_task || H != 64) return;
-    s_page = (uint8_t)((s_page + 1) % 3);
+    // dashboard, LoRa (when there is one), channels, board
+    if (s_page == 0) s_page = s_lora_page ? 3 : 1;
+    else if (s_page == 3) s_page = 1;
+    else s_page = (uint8_t)((s_page + 1) % 3);
 }
 
 void display_alert(const char *label, uint32_t ms) {

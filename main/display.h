@@ -23,6 +23,15 @@ typedef struct {
     int      batt_pct;       // battery state of charge, -1 = unknown / none (128x64 panels show it)
     int      batt_mv;        // battery voltage, 0 = unknown
     bool     gps_fix;        // the board's own GPS has a fix (128x64 panels show it)
+    // LoRa wardriving (Heltec V4): a page of its own when lora_up
+    bool     lora_up, lora_paused, lora_stored;
+    char     lora_listening;  // 'M' Meshtastic, 'C' MeshCore, 0 none
+    uint16_t lora_mt, lora_mc, lora_ready;
+    uint32_t lora_packets;
+    char     lora_last[24];   // last node heard ("" = none yet)
+    char     lora_last_type;  // 'M' / 'C'
+    int16_t  lora_last_rssi;
+    uint32_t lora_last_age_s;
 } display_status_t;
 
 typedef void (*display_fill_fn)(display_status_t *st);
@@ -34,7 +43,7 @@ void display_release(void);
 /// Panel geometry, before display_start(): 128x32 (default, the Poltergeist's) or 128x64 (the Heltec V4's).
 /// `flip` turns the picture 180 degrees for a panel mounted the other way up.
 void display_set_geometry(int w, int h, bool flip);
-/// 128x64 only: the next of the three pages (dashboard, channels, board). No effect on 128x32.
+/// 128x64 only: the next page (dashboard, LoRa when the board has it, channels, board). No effect on 128x32.
 void display_next_page(void);
 /// Splash, then the live dashboard on a low-priority task.
 void display_start(const char *board, const char *version, display_fill_fn fill);

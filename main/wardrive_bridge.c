@@ -65,6 +65,7 @@
 #endif
 #include "esp_rom_sys.h"
 #include "display.h"
+#include "lora.h"
 #include "lcd.h"
 #include "apcount.h"
 #include "sdrun.h"
@@ -621,7 +622,9 @@ static volatile bool s_batt_rate_ok;
 static void cmd_coproc(const char *arg);   // the co-processor radio (see "Biscuit co-processor")
 static void cmd_sd(const char *arg, uint8_t sink, bool session);   // the microSD card (see "microSD offline runs")
 static void clock_set(time_t t, const char *from);
+static bool ota_offered(void);
 static volatile bool s_clock_set = false;   // the clock holds real UTC (GPS time or the app's `time`)
+static bool clock_is_set(void) { return s_clock_set; }
 static void coproc_info(void);
 
 // One WD:CAPS per host, each naming the transport it is sent on. A board with a ring adds led=ring<N>, one with a
@@ -643,8 +646,9 @@ static void send_caps_to(uint8_t sinks) {
             sdrun_space(&total_mb, &free_mb);
             snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "sd=1 sd_free_mb=%lu ", (unsigned long)free_mb);
         }
-        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=1 bt=1 gps=%d cap=1 usb=1 csi=%d %slink=%s chans=",
-                           FW_VERSION, CONFIG_IDF_TARGET, s_has_5g ? "2g,5g" : "2g", s_gps_present ? 1 : 0,
+        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=%d bt=1 gps=%d cap=1 usb=1 csi=%d %slink=%s chans=",
+                           FW_VERSION, CONFIG_IDF_TARGET, s_has_5g ? "2g,5g" : "2g", ota_offered() ? 1 : 0,
+                           s_gps_present ? 1 : 0,
                            CSI_SUPPORTED ? 1 : 0, extra, sink_name(EACH[i]));
         format_channel_list(buf, len, sizeof(buf), s_supported, s_supported_n);
         send_line_to(EACH[i], "%s", buf);
@@ -2346,6 +2350,30 @@ static void free_idle_queues(void) {
 #endif
 }
 
+// Heltec V4 builds keep their own firmware: the apps' updates are the stock WardriveESP image, which has no Heltec
+// screen, battery or LoRa support. The board says ota=0 in WD:CAPS so the apps don't offer one, and refuses any
+// image whose version string isn't one of these builds' ("...-heltec", set in CMakeLists.txt). USB flashing (README)
+// is unaffected.
+#if CONFIG_WARDRIVEESP_HELTEC_V4 && CONFIG_WARDRIVEESP_HELTEC_V4_KEEP_FIRMWARE
+static bool keep_firmware(void) { return true; }
+#else
+static bool keep_firmware(void) { return false; }
+#endif
+
+static bool ota_offered(void) { return !keep_firmware(); }
+
+// The first bytes of an app image: image header (24), first segment header (8), then esp_app_desc_t.
+static const char *ota_check_image(const uint8_t *b, size_t n) {
+    if (!keep_firmware()) return NULL;
+    if (n < 32 + 80 || b[0] != 0xE9) return "not_heltec_firmware";
+    uint32_t magic = b[32] | b[33] << 8 | b[34] << 16 | (uint32_t)b[35] << 24;
+    if (magic != 0xABCD5432) return "not_heltec_firmware";
+    char ver[33];
+    memcpy(ver, b + 48, 32);
+    ver[32] = '\0';
+    return strstr(ver, "heltec") ? NULL : "not_heltec_firmware";
+}
+
 static const char *ota_prepare(void) {
     wait_role_tasks(2000);
     if (s_ota_abort_req) return "aborted";
@@ -2395,6 +2423,8 @@ static void ota_task(void *arg) {
     send_line_to(s_ota_src, "WD:OTA ready window=%u size=%u", (unsigned)s_ota_window, (unsigned)s_ota_buf_bytes);
 
     uint32_t written = 0, next_ack = s_ota_ack_step;
+    uint8_t head[112];
+    size_t head_n = 0;
     s_ota_written = 0;
     bool ended = false;
     for (;;) {
@@ -2402,6 +2432,12 @@ static void ota_task(void *arg) {
         size_t n = xStreamBufferReceive(s_ota_buf, chunk, sizeof(chunk), pdMS_TO_TICKS(100));
         if (n > 0) {
             if (written + n > s_ota_size) { err = "too_much_data"; break; }
+            if (head_n < sizeof(head)) {   // the image's first bytes name its build: check them before going on
+                size_t take = n < sizeof(head) - head_n ? n : sizeof(head) - head_n;
+                memcpy(head + head_n, chunk, take);
+                head_n += take;
+                if (head_n == sizeof(head) && (err = ota_check_image(head, head_n)) != NULL) break;
+            }
             s_crumb = CR_OTA;
             if (esp_ota_write(s_ota_handle, chunk, n) != ESP_OK) { err = "write_failed"; break; }
             written += n;
@@ -3743,6 +3779,22 @@ static void display_fill(display_status_t *st) {
     st->batt_pct = s_has_batt ? s_batt_pct : -1;
     st->batt_mv = s_has_batt ? s_batt_mv : 0;
     st->gps_fix = gps_fix_now();
+#if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
+    lora_stats_t ls;
+    lora_get_stats(&ls);
+    st->lora_up = ls.up;
+    st->lora_paused = ls.paused;
+    st->lora_listening = ls.listening;
+    st->lora_mt = ls.mt;
+    st->lora_mc = ls.mc;
+    st->lora_ready = ls.ready;
+    st->lora_packets = ls.packets;
+    st->lora_stored = ls.stored;
+    strlcpy(st->lora_last, ls.last_name, sizeof(st->lora_last));
+    st->lora_last_type = ls.last_type;
+    st->lora_last_rssi = ls.last_rssi;
+    st->lora_last_age_s = ls.last_age_s;
+#endif
     OTA_FILL(st);
 }
 
@@ -3961,6 +4013,9 @@ static void board_init(void) {
             display_start("Heltec V4", FW_VERSION, display_fill);   // the full name is wider than the panel
         }
         xTaskCreate(heltec_ui_task, "wd_hv4_ui", 3072, NULL, 2, NULL);
+#if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
+        lora_start(clock_is_set);   // listens whether or not a phone is linked
+#endif
     }
     if (s_board == BOARD_CARDPUTER_ADV || s_board == BOARD_TEMBED_CC1101 || s_board == BOARD_STICKS3) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
@@ -3982,6 +4037,11 @@ static void board_init(void) {
 
 static void screen_line(int page, int x, const char *hex) { send_line("WD:SCREEN page=%d x=%d %s", page, x, hex); }
 /// `screen`: the panel's current frame, half a page per line (a mirror for the app and for remote checks).
+// LoRa wardriving (Heltec V4): replies go to whoever asked. Over USB the same command also works without a session
+// (see usb_line), so tools/lora_upload.py can read the finds while the phone stays linked.
+static void lora_emit_session(const char *line, void *ctx) { send_line_to((uint8_t)(uintptr_t)ctx, "%s", line); }
+static void cmd_lora(const char *arg) { lora_cmd(arg, lora_emit_session, (void *)(uintptr_t)s_cmd_src); }
+
 static void cmd_screen(void) {
     if (lcd_running()) { send_line("screen %s color (no mirror)", lcd_size()); return; }
     if (!display_running()) { send_line("no screen on this board"); return; }
@@ -4056,6 +4116,9 @@ static void cmd_help(void) {
         send_line("  led bright N  ring brightness 0-100  ·  led stealth on|off  keeps the ring dark");
     }
     if (s_cp_caps[0]) send_line("  coproc        second radio  ·  coproc mode btc|wifi|off  (Bluetooth Classic, Wi-Fi 2.4 GHz)");
+#if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
+    send_line("  lora          LoRa finds  ·  lora dump  ·  lora clear  ·  lora on|off  ·  lora split <mt_s> <mc_s>");
+#endif
     send_line("  reboot        restart the board");
 }
 
@@ -4348,6 +4411,7 @@ static void exec_command(char *p) {
     else if (!strcmp(word, "board"))    cmd_board(rest);
     else if (!strcmp(word, "lcd"))      cmd_lcd(rest);
     else if (!strcmp(word, "screen"))   cmd_screen();
+    else if (!strcmp(word, "lora"))     cmd_lora(rest);
     else if (!strcmp(word, "coproc"))   cmd_coproc(rest);
     else if (!strcmp(word, "csi"))      cmd_csi(rest);
     else if (!strcmp(word, "sd"))       cmd_sd(rest, s_cmd_src, true);
@@ -5230,6 +5294,23 @@ static void cmd_coproc(const char *arg) { (void)arg; send_line_to(s_cmd_src, "no
 static void coproc_info(void) {}
 #endif
 
+// A reply line straight onto a port that has no session (the bench console, between log lines).
+static void lora_emit_bench(const char *line, void *ctx) {
+    uint8_t sink = (uint8_t)(uintptr_t)ctx;
+    char b[400];
+    int n = snprintf(b, sizeof(b) - 1, "%s", line);
+    if (n <= 0) return;
+    if (n > (int)sizeof(b) - 2) n = (int)sizeof(b) - 2;
+    b[n++] = '\n';
+#if UART_LINK
+    if (sink == SINK_UART && s_uart.up) uart_write_bytes(LINK_UART, b, (size_t)n);
+#endif
+#if USB_JTAG_LINK
+    if (sink == SINK_USB && s_usj.up) usb_serial_jtag_write_bytes(b, (size_t)n, pdMS_TO_TICKS(100));
+#endif
+    (void)sink;
+}
+
 static void usb_line(usb_port_t *p) {
     p->line[p->len] = '\0';
     char *s = p->line;
@@ -5249,6 +5330,11 @@ static void usb_line(usb_port_t *p) {
         return;
     }
     if (s_usb_sessions & p->sink) run_command((const uint8_t *)s, strlen(s), p->sink);
+    else if (!strncmp(s, "lora", 4) && (s[4] == '\0' || s[4] == ' ')) {   // bench: LoRa finds without a session
+        xSemaphoreTake(s_cmd_lock, portMAX_DELAY);
+        lora_cmd(s + 4, lora_emit_bench, (void *)(uintptr_t)p->sink);
+        xSemaphoreGive(s_cmd_lock);
+    }
     else if (!strncmp(s, "sd", 2) && (s[2] == '\0' || s[2] == ' ')) {   // bench: the card without opening a session
         xSemaphoreTake(s_cmd_lock, portMAX_DELAY);
         cmd_sd(s + 2, p->sink, false);

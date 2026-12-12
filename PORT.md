@@ -5,6 +5,24 @@ imported unmodified in the first commit) with the Heltec WiFi LoRa 32 V4 added. 
 
 ## What changed
 
+LoRa wardriving and keeping this firmware (see [LORA.md](LORA.md)):
+
+- `main/lora.c` / `lora.h` (new): receive-only SX1262 driver on SPI3, V4.2 / V4.3 front-end setup, Meshtastic
+  (LongFast, default key) and MeshCore (ADVERT) decoding, a node table kept in the `lora` NVS partition, and the
+  `lora` command.
+- `partitions.csv`: `lora` (NVS, 128 KB) in the last 128 KB of the 4 MB layout.
+- `main/Kconfig.projbuild`: `WARDRIVEESP_HELTEC_V4_LORA` and the LoRa frequencies / split / table size, and
+  `WARDRIVEESP_HELTEC_V4_KEEP_FIRMWARE`.
+- `CMakeLists.txt`: `PROJECT_VER` "1.7.12-heltec", the mark the OTA check looks for. `FW_VERSION` (what `WD:CAPS`
+  reports) is unchanged.
+- `main/wardrive_bridge.c`: starts LoRa in the Heltec block; `lora` in sessions and, like `sd`, on the bare USB
+  console; `ota=0` in `WD:CAPS` and `ota_check_image()` (refuses images whose version lacks "heltec") when keeping
+  the firmware; LoRa fields in `display_fill()`.
+- `main/display.c`: a LoRa page after the dashboard when the board has LoRa.
+- `tools/lora_upload.py` (new): `lora dump` → WDGWars, signed like ratatoskr / heimdall.
+
+Earlier, the Heltec board itself:
+
 - `main/Kconfig.projbuild`: `WARDRIVEESP_HELTEC_V4` (the board is fixed at build time; no fingerprinting, because
   the other S3 probes would drive the Heltec's OLED and LoRa pins), `WARDRIVEESP_HELTEC_V4_FLIP` (OLED 180 degrees),
   and `WARDRIVEESP_HELTEC_V4_GNSS` (power the GNSS connector).
