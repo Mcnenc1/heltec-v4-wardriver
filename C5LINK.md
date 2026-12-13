@@ -92,6 +92,14 @@ power cycle, or a minute without restarting, starts the count over. Over USB, `p
 
 ![Safe mode screen](docs/images/safe-mode-screen.png)
 
+## Scan settings
+
+Both images scan the way JustCallMeKoko's ESP32 Dual Band Wardriver does (MIT):
+
+- **Active scan on 2.4 GHz and on the open 5 GHz channels (36-48, 149-165).** The board sends a probe and APs answer at once. Hidden networks answer too.
+- **Radar (DFS) channels 52-144 and 169-177 only listen** (passive, 120 ms each), as the rules require.
+- **Busy channels get a second visit.** After each full sweep, the up to 8 channels that turned up the most new APs per second get scanned once more before the next sweep. JCMK's ChannelDwell does the same thing. A dense street gets covered more often, and no channel gets dropped. The sweep counts on the C5 page still count one pass.
+
 ## Troubleshooting
 
 | What you see | What it was |

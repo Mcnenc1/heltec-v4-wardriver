@@ -67,6 +67,7 @@
 #include "display.h"
 #include "lora.h"
 #include "peer.h"
+#include "chandwell.h"
 #include "lcd.h"
 #include "apcount.h"
 #include "sdrun.h"
@@ -212,7 +213,7 @@ static volatile uint8_t s_usb_sessions = 0;      // SINK_USB / SINK_UART ports w
 static volatile uint8_t s_ota_src = SINK_BLE;    // host running the update; gets the WD:OTA lines
 static volatile uint8_t s_cmd_src = SINK_BLE;    // host whose command is running (under s_cmd_lock)
 
-// Every channel the radio can tune. 5 GHz is always a passive scan / promiscuous RX here.
+// Every channel the radio can tune. Radar (DFS) channels are always a passive scan / promiscuous RX here.
 static const uint8_t CH_ORDER[] = { 1, 6, 11, 36, 40, 44, 48, 149, 153, 157, 161,
                                     52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
                                     165, 169, 173, 177,
@@ -1010,28 +1011,46 @@ static void gps_where(sdrun_ap_t *r) { r->fix = false; }
 static bool gps_fix_now(void) { return false; }
 #endif
 
-static void scan_one_channel(uint8_t ch) {
+// 2.4 GHz and the 5 GHz channels open to everyone (36-48, 149-165) get an active scan (probe requests, default dwell:
+// radio coexistence rejects custom active times), as JustCallMeKoko's dual-band wardriver does: APs answer a probe at
+// once instead of waiting for their next beacon, and a hidden network answers too. Radar (DFS) channels and 169-177
+// stay listen-only (passive, 120 ms, about one beacon interval). Returns the APs this scan heard for the first time.
+static bool active_ok(uint8_t ch) { return !is_5ghz(ch) || (!is_dfs(ch) && ch <= 165); }
+
+static uint16_t scan_one_channel(uint8_t ch) {
     wifi_scan_config_t cfg = { .channel = ch, .show_hidden = true };
-    if (is_5ghz(ch) || is_dfs(ch)) {
+    if (!active_ok(ch)) {
         cfg.scan_type = WIFI_SCAN_TYPE_PASSIVE;
         cfg.scan_time.passive = PASSIVE_DWELL_MS;
     } else {
-        cfg.scan_type = WIFI_SCAN_TYPE_ACTIVE;   // default dwell; coex rejects custom active times
+        cfg.scan_type = WIFI_SCAN_TYPE_ACTIVE;
     }
     s_crumb_ch = ch;
     s_crumb = CR_SCAN;
-    if (esp_wifi_scan_start(&cfg, true) != ESP_OK) { s_crumb = CR_IDLE; return; }
+    if (esp_wifi_scan_start(&cfg, true) != ESP_OK) { s_crumb = CR_IDLE; return 0; }
     s_crumb = CR_RESULTS;
     uint16_t found = 0;
-    if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) { s_crumb = CR_IDLE; return; }
+    if (esp_wifi_scan_get_ap_num(&found) != ESP_OK || found == 0) { s_crumb = CR_IDLE; return 0; }
     if (found > MAX_AP_PER_SCAN) found = MAX_AP_PER_SCAN;
     wifi_ap_record_t *aps = calloc(found, sizeof(*aps));
-    if (!aps) return;
+    if (!aps) { esp_wifi_clear_ap_list(); s_crumb = CR_IDLE; return 0; }
     s_crumb = CR_SEND_AP;
+    uint16_t fresh = 0;
     if (esp_wifi_scan_get_ap_records(&found, aps) == ESP_OK)
-        for (uint16_t i = 0; i < found; i++) send_ap_line(&aps[i]);
+        for (uint16_t i = 0; i < found; i++) {
+            if (chd_note_bssid(aps[i].bssid)) fresh++;
+            send_ap_line(&aps[i]);
+        }
     free(aps);
     s_crumb = CR_IDLE;
+    return fresh;
+}
+
+// One channel scan, timed, its new-AP yield folded into the channel's score (chandwell.c).
+static void scan_scored(uint8_t ch) {
+    int64_t t0 = esp_timer_get_time();
+    uint16_t fresh = scan_one_channel(ch);
+    chd_update(ch, fresh, (uint32_t)((esp_timer_get_time() - t0) / 1000));
 }
 
 static char s_boot_line[220];   // built at boot by boot_diag_begin()
@@ -1167,7 +1186,7 @@ static void scan_task(void *arg) {
         s_pr_a2 = s_pr_a5 = 0; s_pr_best = -127; s_pr_bch = 0;
 #endif
         for (size_t i = 0; i < n && s_streaming; i++) {
-            scan_one_channel(plan[i]);
+            scan_scored(plan[i]);
             vTaskDelay(pdMS_TO_TICKS(5));
         }
         if (n == 0) vTaskDelay(pdMS_TO_TICKS(200));
@@ -1179,6 +1198,14 @@ static void scan_task(void *arg) {
         s_pr_last_a2 = s_pr_a2; s_pr_last_a5 = s_pr_a5; s_pr_last_best = s_pr_best; s_pr_last_bch = s_pr_bch;
         peer_tx_line();
 #endif
+        // Revisit the busiest channels once before the next sweep (JCMK's bonus visits). Their finds go to the phone
+        // as usual; the sweep counts above (and the C5 page) stay one pass over the plan.
+        uint8_t bonus[CHD_BONUS_MAX];
+        size_t nb = chd_pick_bonus(plan, n, bonus, CHD_BONUS_MAX);
+        for (size_t i = 0; i < nb && s_streaming; i++) {
+            scan_scored(bonus[i]);
+            vTaskDelay(pdMS_TO_TICKS(5));
+        }
 #if CONFIG_WARDRIVEESP_HYBRID_BT
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
         if (s_streaming && now - last_bt >= CONFIG_WARDRIVEESP_HYBRID_BT_PERIOD_MS) { hybrid_bt_window(); last_bt = now; }
