@@ -5,6 +5,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include "rid.h"
 
 /// What the dashboard shows, filled by wardrive_bridge.c a few times a second.
 typedef struct {
@@ -44,6 +45,12 @@ typedef struct {
     int16_t  peer_best;       // strongest AP last sweep, dBm (-127 = none)
     uint8_t  peer_bch;        // and its channel
     uint32_t peer_sweeps, peer_seen, peer_live;
+    // Drone Remote ID (rid.c): a page of its own on 128x64 panels
+    bool     drone_built;
+    uint32_t drone_active, drone_total;   // heard in the last 2 minutes / since boot
+    bool     drone_have;                  // drone holds the one heard most recently
+    rid_drone_t drone;
+    uint32_t drone_age_s;
     // Safe mode (Heltec V4): the board kept restarting; shown until PRG is pressed
     bool     safe_mode;
     char     safe1[22], safe2[22];
@@ -58,7 +65,7 @@ void display_release(void);
 /// Panel geometry, before display_start(): 128x32 (default, the Poltergeist's) or 128x64 (the Heltec V4's).
 /// `flip` turns the picture 180 degrees for a panel mounted the other way up.
 void display_set_geometry(int w, int h, bool flip);
-/// 128x64 only: the next page (dashboard, LoRa and C5 when the board has them, channels, board). No effect on 128x32.
+/// 128x64 only: the next page (dashboard, LoRa and C5 when the board has them, drones, channels, board). No effect on 128x32.
 void display_next_page(void);
 /// Splash, then the live dashboard on a low-priority task.
 void display_start(const char *board, const char *version, display_fill_fn fill);

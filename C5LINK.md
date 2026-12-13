@@ -100,6 +100,30 @@ Both images scan the way JustCallMeKoko's ESP32 Dual Band Wardriver does (MIT):
 - **Radar (DFS) channels 52-144 and 169-177 only listen** (passive, 120 ms each), as the rules require.
 - **Busy channels get a second visit.** After each full sweep, the up to 8 channels that turned up the most new APs per second get scanned once more before the next sweep. JCMK's ChannelDwell does the same thing. A dense street gets covered more often, and no channel gets dropped. The sweep counts on the C5 page still count one pass.
 
+## Drones (Remote ID)
+
+Since 2024, most drones flown in the US broadcast **Remote ID**: a serial number, position, height, speed, and where the pilot is. Both images now read it out of signals the boards already receive. Nothing about scanning, logging or LoRa changes. Nothing is transmitted.
+
+- **Heltec:** picks up Remote ID in Bluetooth advertisements while it scans Bluetooth.
+- **C5:** picks up Remote ID in Wi-Fi beacons while it scans Wi-Fi, and passes each message to the Heltec on the same wire (`WDRID` lines).
+- **A drone not heard before** flashes **DRONE** on the Heltec screen for 4 seconds.
+- **The drone page** comes after the C5 page (press PRG). It shows:
+  - how many drones are up now (heard in the last 2 minutes) and how many since power-on
+  - the newest drone's ID, height and speed, and the compass direction it's heading
+  - its position
+  - how far the pilot is from the drone, and in which direction
+  - who heard it (BT, WIFI, or C5), its signal strength, and how long ago
+
+![Drone page](docs/images/drone-page.png)
+
+**Limits:**
+- Drones are heard only while the boards scan, which is while the app is linked.
+- The Heltec's Bluetooth scan reports each device once per 10-second window, so a drone heard only over Bluetooth updates about every 10 s. Wi-Fi Remote ID carries everything in every beacon.
+- The long-range Bluetooth 5 form of Remote ID and Wi-Fi NAN frames aren't decoded.
+- Older drones and hobby builds often send no Remote ID.
+- DJI's own control-link telemetry needs an SDR.
+- The drones aren't sent to the Wardrive Go app. The app doesn't take them.
+
 ## Troubleshooting
 
 | What you see | What it was |

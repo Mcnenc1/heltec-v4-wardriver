@@ -49,7 +49,7 @@ The ready-built images are single files, written at address **0x0**:
 
 | Image | What it does |
 |---|---|
-| `release/wardrive-machine-heltec-v4-lora-c5.bin` | **Recommended.** The LoRa image below, plus a screen page for a XIAO ESP32-C5 wired to the board ([C5LINK.md](C5LINK.md)). Works the same with no C5 |
+| `release/wardrive-machine-heltec-v4-lora-c5.bin` | **Recommended.** The LoRa image below, plus a screen page for a XIAO ESP32-C5 wired to the board ([C5LINK.md](C5LINK.md)). Works the same with no C5. Also shows drones (Remote ID) on a page of its own |
 | `release/wardrive-machine-heltec-v4-lora.bin` | Wi-Fi and Bluetooth at once (the hybrid below) plus LoRa wardriving |
 | `release/older/wardrive-machine-heltec-v4-hybrid.bin` | Older: Wi-Fi and Bluetooth at once, no LoRa |
 | `release/older/wardrive-machine-heltec-v4-merged.bin` | Older, the first release: Wi-Fi, or Bluetooth when the app switches modes |

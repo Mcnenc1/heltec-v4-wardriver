@@ -72,6 +72,8 @@ bool peer_parse(const char *line, peer_rec_t *out) {
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "display.h"
+#include "rid.h"
 
 #define PEER_UART UART_NUM_2
 
@@ -86,6 +88,10 @@ static peer_rec_t s_rec;
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static void line_in(const char *line) {
+    if (strstr(line, "WDRID ")) {   // a drone the C5 heard (rid.c): a new one flashes DRONE
+        if (rid_parse_line(line, now_ms()) == 2) display_alert("DRONE", 4000);
+        return;
+    }
     if (!strstr(line, "WDPEER ")) return;   // the C5's boot and log output shares the wire: not ours
     peer_rec_t r;
     bool ok = peer_parse(line, &r);

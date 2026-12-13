@@ -1,5 +1,6 @@
 // WardriveESP — 128x32 or 128x64 SSD1306 status screen over I2C (400 kHz): boot splash, live dashboard, alert banners.
-// 128x64 (Heltec WiFi LoRa 32 V4): pages cycled by the board's button: dashboard, LoRa, C5 (when built in), channels, board.
+// 128x64 (Heltec WiFi LoRa 32 V4): pages cycled by the board's button: dashboard, LoRa, C5 (when built in), drones,
+// channels, board.
 // SPDX-License-Identifier: MIT
 
 #include <stdio.h>
@@ -41,11 +42,12 @@ static char s_alert_label[13];
 static uint32_t s_t0;
 static int s_h = 32;
 static bool s_flip;
-static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa, 4 C5 (3 and 4 after the dashboard)
+static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa, 4 C5, 5 drones (3-5 after the dashboard)
 static volatile bool s_lora_page;   // the board has LoRa: its page is in the rotation
 static volatile bool s_safe_seen;     // PRG pressed once: the safe-mode notice is dismissed
 static volatile bool s_safe_showing;  // the notice is on the panel now
 static volatile bool s_peer_page;   // the board listens for a C5 on a wire: page 4, after LoRa
+static volatile bool s_drone_page;  // drone Remote ID: page 5, after the C5
 
 // AP sightings: unique BSSIDs this session (open-addressed hash set), new ones per second, activity per channel.
 #define SEEN_N 1024
@@ -497,6 +499,68 @@ static void peer64(const display_status_t *st, uint32_t now) {
     if (!stale && st->peer_scan && (now / 500) & 1) fill(text_w(l, 1) + 3, 58, 3, 3, true);
 }
 
+// Drone Remote ID (rid.c): how many are up now and since boot, then the one heard most recently: its ID, height,
+// speed and track, position, the pilot's distance and direction from it, and who heard it how long ago.
+static const char *compass(int deg) {
+    static const char *const P[8] = { "N", "NE", "E", "SE", "S", "SW", "W", "NW" };
+    return P[((deg + 22) % 360) / 45];
+}
+
+static void deg5(char *out, size_t size, int32_t e7) {   // 1e-7 degrees as "-86.12345"
+    uint32_t u = e7 < 0 ? (uint32_t)(-(int64_t)e7) : (uint32_t)e7;
+    snprintf(out, size, "%s%lu.%05lu", e7 < 0 ? "-" : "", (unsigned long)(u / 10000000), (unsigned long)(u % 10000000 / 100));
+}
+
+static void drone64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    char buf[40];
+    header(st, now);
+    const rid_drone_t *d = &st->drone;
+    if (!st->drone_have) {
+        text(0, 12, "NO DRONES HEARD", 1, true);
+        text(0, 24, "LISTENING FOR REMOTE", 1, true);
+        text(0, 33, "ID: HELTEC BT +", 1, true);
+        text(0, 42, "C5 WI-FI BEACONS", 1, true);
+        text(0, 56, "WHILE SCANNING", 1, true);
+        if ((now / 500) & 1) fill(text_w("WHILE SCANNING", 1) + 3, 58, 3, 3, true);
+        return;
+    }
+    snprintf(buf, sizeof(buf), "DRONES %lu  ALL %lu", (unsigned long)st->drone_active, (unsigned long)st->drone_total);
+    fill(0, 11, 127, 9, st->drone_active > 0);
+    text(1, 12, buf, 1, st->drone_active == 0);
+    const char *id = d->id[0] ? d->id : "ID NOT SENT YET";
+    size_t n = strlen(id);
+    text(0, 21, n > 21 ? id + n - 21 : id, 1, true);   // a serial's tail is the part that tells drones apart
+    char h[12], sp[12], dir[8];
+    if (d->height_m > -1000) snprintf(h, sizeof(h), "UP %dM", d->height_m);
+    else if (d->alt_m > -1000) snprintf(h, sizeof(h), "ALT %dM", d->alt_m);
+    else snprintf(h, sizeof(h), "UP --");
+    snprintf(sp, sizeof(sp), "%u.%uM/S", d->speed_dms / 10, d->speed_dms % 10);
+    if (d->dir >= 0) snprintf(dir, sizeof(dir), "%s", compass(d->dir)); else dir[0] = '\0';
+    snprintf(buf, sizeof(buf), "%s %s %s", h, sp, dir);
+    text(0, 30, buf, 1, true);
+    if (d->has_loc) {
+        char la[14], lo[14];
+        deg5(la, sizeof(la), d->lat);
+        deg5(lo, sizeof(lo), d->lon);
+        snprintf(buf, sizeof(buf), "%s,%s", la, lo);
+        text(0, 39, buf, 1, true);
+    } else text(0, 39, "NO POSITION YET", 1, true);
+    if (d->has_loc && d->has_op) {
+        uint32_t m; int b;
+        rid_range(d->lat, d->lon, d->op_lat, d->op_lon, &m, &b);
+        if (m < 1000) snprintf(buf, sizeof(buf), "PILOT %luM %s", (unsigned long)m, compass(b));
+        else snprintf(buf, sizeof(buf), "PILOT %lu.%luKM %s", (unsigned long)(m / 1000), (unsigned long)(m % 1000 / 100), compass(b));
+    } else snprintf(buf, sizeof(buf), d->has_op ? "PILOT SENT" : "PILOT --");
+    text(0, 48, buf, 1, true);
+    uint32_t a = st->drone_age_s;
+    const char *by = (d->src & RID_SRC_C5) ? "C5" : (d->src & RID_SRC_WIFI) ? "WIFI" : "BT";
+    if (a < 60) snprintf(buf, sizeof(buf), "%s %dDBM %luS AGO", by, d->rssi, (unsigned long)a);
+    else if (a < 3600) snprintf(buf, sizeof(buf), "%s %dDBM %luM AGO", by, d->rssi, (unsigned long)(a / 60));
+    else snprintf(buf, sizeof(buf), "%s %dDBM %luH AGO", by, d->rssi, (unsigned long)(a / 3600));
+    text(0, 56, buf, 1, true);
+}
+
 // Firmware update: "FLASHING" over the big percent, a striped bar filling underneath with a bright gap running
 // through what's done (it keeps moving while bytes arrive), "KEEP POWER" beside the number. Installing blinks.
 static void update_screen(const display_status_t *st, uint32_t now) {
@@ -550,6 +614,7 @@ static void display_task(void *arg) {
         if (s_fill) s_fill(&st);
         s_lora_page = st.lora_built;
         s_peer_page = st.peer_built;
+        s_drone_page = st.drone_built;
         if (st.ble || st.usb) last_linked = now;
 
         if (now - last_decay >= 1000) {   // activity fades; a new second's slot starts at zero
@@ -584,6 +649,7 @@ static void display_task(void *arg) {
                 else if ((s_safe_showing = st.safe_mode && !s_safe_seen)) safe64(&st, now);
                 else if (s_page == 3 && st.lora_built) lora64(&st, now);
                 else if (s_page == 4 && st.peer_built) peer64(&st, now);
+                else if (s_page == 5 && st.drone_built) drone64(&st, now);
                 else if (s_page == 1) channels64(&st, now);
                 else if (s_page == 2) board64(&st, now);
                 else dashboard64(&st, now);
@@ -672,9 +738,10 @@ void display_next_page(void) {
     if (!s_task || H != 64) return;
     if (s_safe_showing) { s_safe_seen = true; s_safe_showing = false; return; }   // a tap first dismisses the notice
     // dashboard, LoRa (when there is one), C5 (when listening for one), channels, board
-    if (s_page == 0) s_page = s_lora_page ? 3 : s_peer_page ? 4 : 1;
-    else if (s_page == 3) s_page = s_peer_page ? 4 : 1;
-    else if (s_page == 4) s_page = 1;
+    if (s_page == 0) s_page = s_lora_page ? 3 : s_peer_page ? 4 : s_drone_page ? 5 : 1;
+    else if (s_page == 3) s_page = s_peer_page ? 4 : s_drone_page ? 5 : 1;
+    else if (s_page == 4) s_page = s_drone_page ? 5 : 1;
+    else if (s_page == 5) s_page = 1;
     else s_page = (uint8_t)((s_page + 1) % 3);
 }
 

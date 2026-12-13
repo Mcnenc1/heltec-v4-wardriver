@@ -68,6 +68,7 @@
 #include "lora.h"
 #include "peer.h"
 #include "chandwell.h"
+#include "rid.h"
 #include "lcd.h"
 #include "apcount.h"
 #include "sdrun.h"
@@ -712,6 +713,20 @@ static void send_bt_line(const bt_rec_t *r) {
     s_bt_count++;
 }
 
+// Drone Remote ID (rid.c), listen only: read out of the Bluetooth advertisements and Wi-Fi beacons the scans already
+// receive. Scanning, logging and what goes to the phone stay as they are. A drone not heard before flashes DRONE on a
+// screen; a C5 on a wire passes each message to the Heltec (WDRID lines, C5LINK.md).
+static void rid_heard(int r) {
+    if (r == 2 && display_running()) display_alert("DRONE", 4000);
+}
+
+static void rid_vendor_ie(void *ctx, wifi_vendor_ie_type_t type, const uint8_t sa[6], const vendor_ie_data_t *ie, int rssi) {
+    (void)ctx;
+    if (!ie || (type != WIFI_VND_IE_TYPE_BEACON && type != WIFI_VND_IE_TYPE_PROBE_RESP) || ie->length < 4) return;
+    rid_heard(rid_wifi_ie(sa, rssi, ie->vendor_oui, ie->vendor_oui_type, ie->payload, (size_t)ie->length - 4,
+                          (uint32_t)(esp_timer_get_time() / 1000)));
+}
+
 static int on_disc_event(struct ble_gap_event *event, void *arg) {
     (void)arg;
     if (event->type == BLE_GAP_EVENT_DISC) {
@@ -733,6 +748,7 @@ static int on_disc_event(struct ble_gap_event *event, void *arg) {
             }
         }
         if (!s_bt_queue || xQueueSend(s_bt_queue, &r, 0) != pdTRUE) s_bt_dropped++;
+        rid_heard(rid_ble_adv(r.mac, d->rssi, d->data, d->length_data, (uint32_t)(esp_timer_get_time() / 1000)));
     } else if (event->type == BLE_GAP_EVENT_DISC_COMPLETE) {
         s_bt_window_done = true;
     }
@@ -1047,10 +1063,13 @@ static uint16_t scan_one_channel(uint8_t ch) {
 }
 
 // One channel scan, timed, its new-AP yield folded into the channel's score (chandwell.c).
+static void peer_rid_drain(void);
+
 static void scan_scored(uint8_t ch) {
     int64_t t0 = esp_timer_get_time();
     uint16_t fresh = scan_one_channel(ch);
     chd_update(ch, fresh, (uint32_t)((esp_timer_get_time() - t0) / 1000));
+    peer_rid_drain();
 }
 
 static char s_boot_line[220];   // built at boot by boot_diag_begin()
@@ -1879,6 +1898,7 @@ static esp_err_t csi_wifi_restart(bool csi, bool tx_ht) {
     }
     if (err == ESP_OK) err = esp_wifi_start();
     if (err == ESP_OK) {
+        (void)esp_wifi_set_vendor_ie_cb(rid_vendor_ie, NULL);
         (void)esp_wifi_set_max_tx_power(84);
 #if SOC_WIFI_SUPPORT_5G
         if (s_has_5g) (void)esp_wifi_set_band_mode(WIFI_BAND_MODE_AUTO);
@@ -3922,6 +3942,12 @@ static void display_fill(display_status_t *st) {
     st->peer_seen = ps.rec.seen;
     st->peer_live = ps.rec.live;
 #endif
+    uint32_t rnow = (uint32_t)(esp_timer_get_time() / 1000);
+    st->drone_built = true;
+    st->drone_active = (uint32_t)rid_active(rnow);
+    st->drone_total = rid_total();
+    st->drone_have = rid_newest(&st->drone);
+    st->drone_age_s = st->drone_have ? (rnow - st->drone.last_ms) / 1000 : 0;
     OTA_FILL(st);
 }
 
@@ -6070,6 +6096,10 @@ static void wifi_bring_up(void) {
     ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
     ESP_ERROR_CHECK(esp_wifi_start());
+    (void)esp_wifi_set_vendor_ie_cb(rid_vendor_ie, NULL);   // drone Remote ID in beacons (listen only)
+#if PEER_TX
+    rid_forward(true);
+#endif
     // Crank the radio to its hardware/regulatory ceiling. Wardriving's 2.4 GHz scan is ACTIVE — the board sends
     // probe requests — so a stronger TX makes distant APs hear the probe and reply, catching more of them per
     // sweep. Only 2.4 GHz probes use it: 5 GHz (DFS 52-144 included) is passive and never transmits. The driver
@@ -6130,6 +6160,14 @@ static void peer_tx_line(void) {
 static void peer_tx_tick(uint32_t now) { if (now - s_pr_sent_ms >= 5000) peer_tx_line(); }
 #endif
 
+// C5: drone messages heard since the last call go to the Heltec, a few at a time.
+static void peer_rid_drain(void) {
+#if PEER_TX
+    char b[200];
+    for (int k = 0; k < 8 && s_uart.up && rid_next_line(b, sizeof(b)); k++) uart_write_bytes(LINK_UART, b, strlen(b));
+#endif
+}
+
 static long stack_free(TaskHandle_t t) { return t ? (long)uxTaskGetStackHighWaterMark(t) : -1; }
 
 /// WD:HEALTH every 15 s while a host listens: memory, the least stack each task has had left (bytes), the link.
@@ -6150,6 +6188,7 @@ static void health_task(void *arg) {
 #endif
 #if PEER_TX
         peer_tx_tick(now);
+        peer_rid_drain();
 #endif
         // The card mounts ~5 s after boot, often after an app already linked and got a header without WD:RUNS: tell it now.
         // The link header (WD:RUNS among it) goes out from the BLE host task, which drops lines on a busy link: say it
