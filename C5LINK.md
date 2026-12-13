@@ -62,6 +62,13 @@ was tried on a real pair: the C5 browned out during Wi-Fi sweeps and dropped off
 Over USB on the Heltec, `peer` prints the same as a line (`WD:PEER heard=1 age_s=2 ... a5=9 ...`), with `bad=` counting
 lines that failed their checksum (a loose or long wire).
 
+## Safe mode (Heltec)
+
+If the Heltec restarts on its own three times in a row (a crash, a watchdog or a power dip), the next start leaves
+the C5 listener off and the screen shows **SAFE MODE** with the reason, for example `STACK WD_DISP` / `PC 4200ABCD`
+or `BROWNOUT: POWER DIP`. Everything else runs as normal. Take a photo of that screen, then tap PRG to carry on. A
+power cycle, or a minute without restarting, starts the count over. Over USB, `peer` prints it too (`WD:SAFE ...`).
+
 ## The line
 
 The C5 writes it on UART0 TX (its console, 115200 8N1) after every sweep and every 5 s otherwise, so boot and log

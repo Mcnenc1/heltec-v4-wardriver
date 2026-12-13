@@ -44,6 +44,9 @@ typedef struct {
     int16_t  peer_best;       // strongest AP last sweep, dBm (-127 = none)
     uint8_t  peer_bch;        // and its channel
     uint32_t peer_sweeps, peer_seen, peer_live;
+    // Safe mode (Heltec V4): the board kept restarting; shown until PRG is pressed
+    bool     safe_mode;
+    char     safe1[22], safe2[22];
 } display_status_t;
 
 typedef void (*display_fill_fn)(display_status_t *st);

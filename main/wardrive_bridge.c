@@ -2644,6 +2644,51 @@ static void crash_report_build(void) {
     s_crash.magic = 0;
 }
 
+// ─── Safe mode (Heltec V4) ────────────────────────────────────────────────
+// Three crash, watchdog or brownout resets in a row: the next boot leaves out the C5 listener and its screen page,
+// and the screen says why the board kept restarting (cleared by the PRG button). A boot that stays up for 60 s
+// clears the count. Kept in RTC memory, so a power cycle starts over.
+#define SAFE_MAGIC 0x5AFE0001u
+static RTC_NOINIT_ATTR uint32_t s_safe_magic, s_bad_boots;
+static bool s_safe_mode;
+static char s_safe_why[2][22];   // two screen lines
+
+static void safe_clear(void *arg) { (void)arg; s_bad_boots = 0; }
+
+/// After crash_report_build (s_crash's fields are still there).
+static void safe_mode_check(void) {
+    esp_reset_reason_t r = esp_reset_reason();
+    bool bad = r == ESP_RST_PANIC || r == ESP_RST_INT_WDT || r == ESP_RST_TASK_WDT || r == ESP_RST_WDT ||
+               r == ESP_RST_BROWNOUT;
+    if (s_safe_magic != SAFE_MAGIC) { s_safe_magic = SAFE_MAGIC; s_bad_boots = 0; }
+    s_bad_boots = bad ? s_bad_boots + 1 : 0;
+    if (bad) {   // what the screen shows (kept even below the threshold, for `peer`)
+        if (r == ESP_RST_BROWNOUT) {
+            strlcpy(s_safe_why[0], "BROWNOUT: POWER DIP", sizeof(s_safe_why[0]));
+            strlcpy(s_safe_why[1], "CHECK USB / BATTERY", sizeof(s_safe_why[1]));
+        } else if (s_crash_line[0] && strstr(s_crash_line, "reason=unrecorded") == NULL) {
+            char t[12];
+            size_t i = 0;
+            for (; i + 1 < sizeof(t) && s_crash.task[i]; i++) {
+                char c = s_crash.task[i];
+                t[i] = (c >= 'a' && c <= 'z') ? (char)(c - 32) : (c < 32 || c > 126) ? '?' : c;
+            }
+            t[i] = '\0';
+            snprintf(s_safe_why[0], sizeof(s_safe_why[0]), "%s %s", s_crash.kind == CK_STACK ? "STACK" : "CRASH", t);
+            snprintf(s_safe_why[1], sizeof(s_safe_why[1]), "PC %08lX", (unsigned long)s_crash.pc);
+        } else {
+            strlcpy(s_safe_why[0], r == ESP_RST_PANIC ? "CRASH (NO RECORD)" : "WATCHDOG RESET", sizeof(s_safe_why[0]));
+            s_safe_why[1][0] = '\0';
+        }
+    }
+    s_safe_mode = s_bad_boots >= 3;
+    if (s_safe_mode) ESP_LOGW(TAG, "safe mode: %lu bad resets in a row (%s %s): C5 listener off", (unsigned long)s_bad_boots,
+                              s_safe_why[0], s_safe_why[1]);
+    static esp_timer_handle_t t;
+    const esp_timer_create_args_t a = { .callback = safe_clear, .name = "safe_clr" };
+    if (esp_timer_create(&a, &t) == ESP_OK) esp_timer_start_once(t, 60ULL * 1000000ULL);
+}
+
 /// Call right after NVS is up: reads the previous boot's progress, counts this boot, builds the WD:BOOT line,
 /// and arms the boot watchdog when this firmware is on trial after an update.
 static void boot_diag_begin(void) {
@@ -3827,6 +3872,11 @@ static void display_fill(display_status_t *st) {
     st->lora_last_rssi = ls.last_rssi;
     st->lora_last_age_s = ls.last_age_s;
 #endif
+    if (s_safe_mode) {
+        strlcpy(st->safe1, s_safe_why[0], sizeof(st->safe1));
+        strlcpy(st->safe2, s_safe_why[1], sizeof(st->safe2));
+        st->safe_mode = true;
+    }
 #if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
     peer_stats_t ps;
     peer_get(&ps);
@@ -4066,9 +4116,6 @@ static void board_init(void) {
 #if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
         lora_start(clock_is_set);   // listens whether or not a phone is linked
 #endif
-#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
-        peer_start(CONFIG_WARDRIVEESP_HELTEC_V4_PEER_RX_GPIO, 115200);   // a C5 on a wire (C5LINK.md)
-#endif
     }
     if (s_board == BOARD_CARDPUTER_ADV || s_board == BOARD_TEMBED_CC1101 || s_board == BOARD_STICKS3) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
@@ -4100,6 +4147,8 @@ static void cmd_lora(const char *arg) { lora_cmd(arg, lora_emit_session, (void *
 static void cmd_peer(void) {
     peer_stats_t p;
     peer_get(&p);
+    if (s_safe_mode || s_bad_boots) send_line("WD:SAFE on=%d bad_resets=%lu why=%s/%s", s_safe_mode ? 1 : 0,
+                                              (unsigned long)s_bad_boots, s_safe_why[0], s_safe_why[1]);
     if (!p.heard) {
         send_line("WD:PEER heard=0 gpio=%d bad=%lu", p.gpio, (unsigned long)p.bad);
         return;
@@ -6176,6 +6225,7 @@ void app_main(void) {
     s_cmd_lock = xSemaphoreCreateMutex();
     s_sd_lock = xSemaphoreCreateMutex();
     boot_diag_begin();
+    safe_mode_check();
     board_init();   // before GPS: a board's own bus (the gauge on 4/5) is off limits to the GPS probe
     wifi_bring_up();
     heap_check("boot: after Wi-Fi start");
@@ -6198,6 +6248,10 @@ void app_main(void) {
 #endif
     usb_link_start();
     xTaskCreate(health_task, "wd_health", 6144, NULL, 3, &s_health_task);
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+    // A C5 on a wire (C5LINK.md): last, once Wi-Fi and Bluetooth are up. Left out in safe mode.
+    if (s_board == BOARD_HELTEC_V4 && !s_safe_mode) peer_start(CONFIG_WARDRIVEESP_HELTEC_V4_PEER_RX_GPIO, 115200);
+#endif
     heap_check("boot done");
     ESP_LOGI(TAG, "WardriveESP %s%s ready", FW_VERSION, FW_TAG);
     // The display probe runs in the first ~500 ms, before a serial monitor that connects after the reboot

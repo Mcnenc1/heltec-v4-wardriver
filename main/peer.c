@@ -133,7 +133,7 @@ bool peer_start(int rx_gpio, int baud) {
     uart_param_config(PEER_UART, &cfg);
     uart_set_pin(PEER_UART, UART_PIN_NO_CHANGE, rx_gpio, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE);
     gpio_set_pull_mode(rx_gpio, GPIO_PULLUP_ONLY);   // no wire: the line idles high instead of picking up noise
-    if (xTaskCreate(peer_task, "wd_peer", 3072, NULL, 3, NULL) != pdPASS) {
+    if (xTaskCreate(peer_task, "wd_peer", 4096, NULL, 3, NULL) != pdPASS) {
         uart_driver_delete(PEER_UART);
         ESP_LOGW(TAG, "task create failed");
         return false;

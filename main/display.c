@@ -43,6 +43,8 @@ static int s_h = 32;
 static bool s_flip;
 static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa, 4 C5 (3 and 4 after the dashboard)
 static volatile bool s_lora_page;   // the board has LoRa: its page is in the rotation
+static volatile bool s_safe_seen;     // PRG pressed once: the safe-mode notice is dismissed
+static volatile bool s_safe_showing;  // the notice is on the panel now
 static volatile bool s_peer_page;   // the board listens for a C5 on a wire: page 4, after LoRa
 
 // AP sightings: unique BSSIDs this session (open-addressed hash set), new ones per second, activity per channel.
@@ -441,6 +443,18 @@ static void lora64(const display_status_t *st, uint32_t now) {
 
 // A C5 on a wire (C5LINK.md): its last sweep (big), the 2.4 / 5 GHz split, the strongest AP, and whether it's linked
 // and sweeping. Never heard: which wire to check. Gone quiet: how long ago, over the last numbers it sent.
+// Safe mode: the board kept restarting, so the C5 listener is off this boot. Says why, until PRG is pressed.
+static void safe64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    header(st, now);
+    fill(0, 11, 127, 10, true);
+    text_c(12, "SAFE MODE", 1, false);
+    text(0, 24, "KEPT RESTARTING:", 1, true);
+    text(0, 33, st->safe1, 1, true);
+    text(0, 42, st->safe2, 1, true);
+    text(0, 56, "PHOTO THIS, TAP PRG", 1, true);
+}
+
 #define PEER_STALE_S 15
 static void peer64(const display_status_t *st, uint32_t now) {
     memset(s_fb, 0, W * H / 8);
@@ -567,6 +581,7 @@ static void display_task(void *arg) {
             if (inverted) { inverted = false; cmd1(0xA6); }
             if (H == 64) {
                 if (now - s_t0 < 2000) splash64(now - s_t0);
+                else if ((s_safe_showing = st.safe_mode && !s_safe_seen)) safe64(&st, now);
                 else if (s_page == 3 && st.lora_built) lora64(&st, now);
                 else if (s_page == 4 && st.peer_built) peer64(&st, now);
                 else if (s_page == 1) channels64(&st, now);
@@ -640,7 +655,7 @@ void display_start(const char *board, const char *version, display_fill_fn fill_
                              0xA4, 0xA6, 0xAF };
     if (cmds(INIT, sizeof(INIT)) != ESP_OK) { ESP_LOGW(TAG, "display didn't take its setup"); return; }
     s_t0 = now_ms();
-    if (xTaskCreate(display_task, "wd_disp", 3072, NULL, 1, &s_task) != pdPASS) { s_task = NULL; return; }
+    if (xTaskCreate(display_task, "wd_disp", 4608, NULL, 1, &s_task) != pdPASS) { s_task = NULL; return; }
     ESP_LOGI(TAG, "display: 128x%d SSD1306 running", H);
 }
 
@@ -655,6 +670,7 @@ void display_set_geometry(int w, int h, bool flip) {
 
 void display_next_page(void) {
     if (!s_task || H != 64) return;
+    if (s_safe_showing) { s_safe_seen = true; s_safe_showing = false; return; }   // a tap first dismisses the notice
     // dashboard, LoRa (when there is one), C5 (when listening for one), channels, board
     if (s_page == 0) s_page = s_lora_page ? 3 : s_peer_page ? 4 : 1;
     else if (s_page == 3) s_page = s_peer_page ? 4 : 1;
