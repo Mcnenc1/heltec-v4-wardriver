@@ -10,6 +10,8 @@ for the app: both boards still link and upload exactly as before.
 
 ## Images
 
+Pinout drawings in the diagrams: Heltec V4 from espboards.dev (CC BY-NC 4.0), XIAO ESP32-C5 from Seeed Studio.
+
 | Board | Image (flash at `0x0`) |
 |---|---|
 | Heltec WiFi LoRa 32 V4 | `release/wardrive-machine-heltec-v4-lora-c5.bin` (`--chip esp32s3`) |
@@ -32,11 +34,21 @@ has no status line (on the C5) or no screen, battery or LoRa support (on the Hel
 
 Both boards face up, USB-C at the top.
 
+![Heltec V4 and XIAO ESP32-C5 wiring](docs/images/c5-wiring.png)
+
 | Wire | Heltec V4 | XIAO ESP32-C5 |
 |---|---|---|
 | Power | 5V (left header, 2nd hole) | 5V (right side, top pin) |
 | Ground | GND (left header, top hole) | GND (right side, 2nd pin) |
 | **Data (new)** | **GPIO 47** (left header, 13th hole from the top) | **D6 / TX** (left side, bottom pin, GPIO 11) |
+
+GPIO 47 is in the same row as the 5V and GND wires: the 13th hole from the USB-C end, or the 6th from the other end.
+The board's labels are on the back only, and turning it over swaps the rows, so count holes rather than read labels.
+**Not 45**: that's a start-up pin in the other row, and a wire there can stop the Heltec booting.
+
+![Which Heltec hole is GPIO 47](docs/images/heltec-gpio47.png)
+
+![The Heltec's 5V and GND holes, front and back](docs/images/heltec-5v-gnd.png)
 
 Nothing goes on the C5's D7 (RX), 3V3 or BAT pads. The data wire only carries the C5's output, so a wrong wire
 can't hurt either board.
@@ -46,7 +58,13 @@ battery charges). On the Heltec's battery alone the 5V pin is off and the C5 sta
 at a time, never both**: the 5V wire joins the two USB supplies. (Powering the C5 from the Heltec's 3V3 pin instead
 was tried on a real pair: the C5 browned out during Wi-Fi sweeps and dropped off the app.)
 
+**Antennas:** the dual-band (2.4 / 5 GHz) antenna goes on the C5's U.FL socket, the 915 MHz LoRa antenna on the
+Heltec. They look alike; swapped, the C5 hears a couple of networks and LoRa hears nothing. The Heltec's own Wi-Fi
+and Bluetooth use its built-in antenna.
+
 ## The C5 page
+
+![The C5 page: not heard, scanning, big numbers, gone quiet, waiting for the phone](docs/images/c5-page-screens.png)
 
 | Shown | Means |
 |---|---|
@@ -59,6 +77,9 @@ was tried on a real pair: the C5 browned out during Wi-Fi sweeps and dropped off
 | `C5 QUIET 47S` | no line for 15 s or more: the C5 lost power or rebooted, or the wire came off |
 | `C5 NOT HEARD` | nothing since the Heltec booted: check the data wire, and that the C5 has the link image |
 
+The numbers are the C5's last **finished** sweep, so right after the C5 starts or links they read 0 for a few
+seconds, and they run a little below the app's count (the app counts every AP reported lately, the page one sweep).
+
 Over USB on the Heltec, `peer` prints the same as a line (`WD:PEER heard=1 age_s=2 ... a5=9 ...`), with `bad=` counting
 lines that failed their checksum (a loose or long wire).
 
@@ -68,6 +89,19 @@ If the Heltec restarts on its own three times in a row (a crash, a watchdog or a
 the C5 listener off and the screen shows **SAFE MODE** with the reason, for example `STACK WD_DISP` / `PC 4200ABCD`
 or `BROWNOUT: POWER DIP`. Everything else runs as normal. Take a photo of that screen, then tap PRG to carry on. A
 power cycle, or a minute without restarting, starts the count over. Over USB, `peer` prints it too (`WD:SAFE ...`).
+
+![Safe mode screen](docs/images/safe-mode-screen.png)
+
+## Troubleshooting
+
+| What you see | What it was |
+|---|---|
+| Heltec screen black, USB connecting and disconnecting | The board restarting in a loop. Hold PRG while plugging in to flash it. A computer's USB port can also be too weak for both boards plus battery charging: use a wall charger |
+| No LoRa or C5 page | An older image on the Heltec. Check the file name ends `-lora-c5.bin` (about 1.47 MB) |
+| Everything at 0 | Not linked in Wardrive Go: the boards only scan while the app holds them (LoRa listens anyway) |
+| C5 page: `SEEN 2` while the app shows dozens from the Heltec | The C5's antenna is off or swapped with the LoRa one |
+| C5 very hot | A hardware fault: unplug it. Check 5V to GND on the C5 with a meter's beeper before powering it again |
+| C5 page: `C5 QUIET` | The data wire came off, or the C5 lost power or restarted |
 
 ## The line
 

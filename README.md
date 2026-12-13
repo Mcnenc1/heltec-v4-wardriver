@@ -51,8 +51,8 @@ The ready-built images are single files, written at address **0x0**:
 |---|---|
 | `release/wardrive-machine-heltec-v4-lora-c5.bin` | **Recommended.** The LoRa image below, plus a screen page for a XIAO ESP32-C5 wired to the board ([C5LINK.md](C5LINK.md)). Works the same with no C5 |
 | `release/wardrive-machine-heltec-v4-lora.bin` | Wi-Fi and Bluetooth at once (the hybrid below) plus LoRa wardriving |
-| `release/wardrive-machine-heltec-v4-hybrid.bin` | Wi-Fi and Bluetooth at once, no LoRa |
-| `release/wardrive-machine-heltec-v4-merged.bin` | The first release: Wi-Fi, or Bluetooth when the app switches modes |
+| `release/older/wardrive-machine-heltec-v4-hybrid.bin` | Older: Wi-Fi and Bluetooth at once, no LoRa |
+| `release/older/wardrive-machine-heltec-v4-merged.bin` | Older, the first release: Wi-Fi, or Bluetooth when the app switches modes |
 
 **From a browser (Chrome or Edge):**
 
@@ -74,8 +74,13 @@ esptool --chip esp32s3 -p <PORT> -b 460800 write_flash 0x0 release/wardrive-mach
 
 You'll see the **WARDRIVE MACHINE** splash, then `NO LINK` until a phone links.
 
-A second board for 5 GHz: `release/wardrive-machine-xiao-c5-link.bin` goes on a **Seeed XIAO ESP32-C5** (not the
-Heltec) wired to the Heltec; see [C5LINK.md](C5LINK.md).
+Every image runs on its own. A LoRa image has a LoRa page on the screen; if PRG never shows one, an older image is on
+the board.
+
+**A second board for 5 GHz:** `release/wardrive-machine-xiao-c5-link.bin` goes on a **Seeed XIAO ESP32-C5** (not the
+Heltec), wired to the Heltec with three wires. Its finds show on the Heltec's screen. See [C5LINK.md](C5LINK.md).
+
+![Heltec V4 and XIAO ESP32-C5 wiring](docs/images/c5-wiring.png)
 
 ## Use it with the iPhone
 
@@ -96,7 +101,7 @@ A WardriveESP board scans Wi-Fi **or** Bluetooth: the app's Bluetooth mode stops
 back to Wi-Fi. So with one board the app's **BT** counter stays at 0 unless you switch modes. (The Bluetooth icons on
 Wardrive Go's radar come from the phone's own scan.)
 
-`release/wardrive-machine-heltec-v4-hybrid.bin` makes one Heltec do both. It stays in Wi-Fi mode, and at most every
+`release/older/wardrive-machine-heltec-v4-hybrid.bin` (and every LoRa image) makes one Heltec do both. It stays in Wi-Fi mode, and at most every
 4 s, after a Wi-Fi sweep, it listens for Bluetooth LE for 0.5 s. It sends what it hears as the same records Bluetooth
 mode sends. That timing is the one JustCallMeKoko's ESP32 Dual Band Wardriver uses to interleave Wi-Fi and Bluetooth
 on one chip. Wi-Fi pauses during each window (about an eighth of the time), so the longest gap between visits to a
