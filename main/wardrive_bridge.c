@@ -66,6 +66,7 @@
 #include "esp_rom_sys.h"
 #include "display.h"
 #include "lora.h"
+#include "peer.h"
 #include "lcd.h"
 #include "apcount.h"
 #include "sdrun.h"
@@ -258,6 +259,21 @@ static volatile uint32_t s_reply_id   = 1;
 static volatile uint32_t s_ap_count   = 0;
 static volatile uint32_t s_sweeps     = 0;
 static volatile uint32_t s_last_aps   = 0;
+
+// Status line for a Heltec V4 wired to this board (CONFIG_WARDRIVEESP_PEER_TX, see C5LINK.md): this sweep's 2.4 / 5 GHz
+// split and strongest AP, counted in send_ap_line, latched at the end of each sweep and sent on the console UART.
+#if CONFIG_WARDRIVEESP_PEER_TX && UART_LINK
+#define PEER_TX 1
+static volatile uint32_t s_pr_a2, s_pr_a5;
+static volatile int      s_pr_best = -127;
+static volatile uint8_t  s_pr_bch;
+static uint32_t s_pr_last_a2, s_pr_last_a5;
+static int      s_pr_last_best = -127;
+static uint8_t  s_pr_last_bch;
+static void peer_tx_line(void);
+#else
+#define PEER_TX 0
+#endif
 
 static bool host_linked(void) { return s_conn_handle != BLE_HS_CONN_HANDLE_NONE || s_usb_sessions; }
 /// The Wi-Fi scan runs while a host holds the board, or with nobody linked while an offline run goes to the card.
@@ -602,6 +618,10 @@ static void send_ap_line(const wifi_ap_record_t *ap) {
               (unsigned long)(esp_timer_get_time() / 1000), b[0], b[1], b[2], b[3], b[4], b[5],
               ssid_hex, ap->rssi, (unsigned)ap->primary, auth_name(ap->authmode), ssid_len ? 0u : 1u);
     s_ap_count++;
+#if PEER_TX
+    if (ap->primary > 14) s_pr_a5++; else s_pr_a2++;
+    if (ap->rssi > s_pr_best) { s_pr_best = ap->rssi; s_pr_bch = ap->primary; }
+#endif
     apc_add(ap->bssid, (uint32_t)(esp_timer_get_time() / 1000));
     display_note_ap(ap->bssid, ap->primary);
     lcd_note_ap(ap->bssid, ap->primary);
@@ -624,7 +644,7 @@ static void cmd_sd(const char *arg, uint8_t sink, bool session);   // the microS
 static void clock_set(time_t t, const char *from);
 static bool ota_offered(void);
 static volatile bool s_clock_set = false;   // the clock holds real UTC (GPS time or the app's `time`)
-static bool clock_is_set(void) { return s_clock_set; }
+static bool __attribute__((unused)) clock_is_set(void) { return s_clock_set; }   // LoRa (Heltec builds) only
 static void coproc_info(void);
 
 // One WD:CAPS per host, each naming the transport it is sent on. A board with a ring adds led=ring<N>, one with a
@@ -1143,6 +1163,9 @@ static void scan_task(void *arg) {
     while (s_streaming && scan_wanted()) {
         size_t n = plan_copy(plan);
         s_ap_count = 0;   // APs heard this sweep (one record per AP per channel scan)
+#if PEER_TX
+        s_pr_a2 = s_pr_a5 = 0; s_pr_best = -127; s_pr_bch = 0;
+#endif
         for (size_t i = 0; i < n && s_streaming; i++) {
             scan_one_channel(plan[i]);
             vTaskDelay(pdMS_TO_TICKS(5));
@@ -1152,6 +1175,10 @@ static void scan_task(void *arg) {
         heap_check("wifi sweep");
         s_last_aps = s_ap_count;
         send_line("WD:STATUS aps=%lu scans=%lu", (unsigned long)s_ap_count, (unsigned long)s_sweeps);
+#if PEER_TX
+        s_pr_last_a2 = s_pr_a2; s_pr_last_a5 = s_pr_a5; s_pr_last_best = s_pr_best; s_pr_last_bch = s_pr_bch;
+        peer_tx_line();
+#endif
 #if CONFIG_WARDRIVEESP_HYBRID_BT
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
         if (s_streaming && now - last_bt >= CONFIG_WARDRIVEESP_HYBRID_BT_PERIOD_MS) { hybrid_bt_window(); last_bt = now; }
@@ -2353,8 +2380,9 @@ static void free_idle_queues(void) {
 // Heltec V4 builds keep their own firmware: the apps' updates are the stock WardriveESP image, which has no Heltec
 // screen, battery or LoRa support. The board says ota=0 in WD:CAPS so the apps don't offer one, and refuses any
 // image whose version string isn't one of these builds' ("...-heltec", set in CMakeLists.txt). USB flashing (README)
-// is unaffected.
-#if CONFIG_WARDRIVEESP_HELTEC_V4 && CONFIG_WARDRIVEESP_HELTEC_V4_KEEP_FIRMWARE
+// is unaffected. A C5 built to talk to a Heltec (CONFIG_WARDRIVEESP_PEER_TX, C5LINK.md) does the same: the stock
+// image has no status line, so an app update would quietly blank the Heltec's C5 page.
+#if (CONFIG_WARDRIVEESP_HELTEC_V4 && CONFIG_WARDRIVEESP_HELTEC_V4_KEEP_FIRMWARE) || CONFIG_WARDRIVEESP_PEER_TX
 static bool keep_firmware(void) { return true; }
 #else
 static bool keep_firmware(void) { return false; }
@@ -3799,6 +3827,24 @@ static void display_fill(display_status_t *st) {
     st->lora_last_rssi = ls.last_rssi;
     st->lora_last_age_s = ls.last_age_s;
 #endif
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+    peer_stats_t ps;
+    peer_get(&ps);
+    st->peer_built = ps.built;
+    st->peer_gpio = ps.gpio;
+    st->peer_heard = ps.heard;
+    st->peer_age_s = ps.age_s;
+    st->peer_link = ps.rec.link;
+    st->peer_scan = ps.rec.scan;
+    st->peer_aps = ps.rec.aps;
+    st->peer_a2 = ps.rec.a2;
+    st->peer_a5 = ps.rec.a5;
+    st->peer_best = (int16_t)ps.rec.best;
+    st->peer_bch = ps.rec.bch;
+    st->peer_sweeps = ps.rec.sweeps;
+    st->peer_seen = ps.rec.seen;
+    st->peer_live = ps.rec.live;
+#endif
     OTA_FILL(st);
 }
 
@@ -4020,6 +4066,9 @@ static void board_init(void) {
 #if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
         lora_start(clock_is_set);   // listens whether or not a phone is linked
 #endif
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+        peer_start(CONFIG_WARDRIVEESP_HELTEC_V4_PEER_RX_GPIO, 115200);   // a C5 on a wire (C5LINK.md)
+#endif
     }
     if (s_board == BOARD_CARDPUTER_ADV || s_board == BOARD_TEMBED_CC1101 || s_board == BOARD_STICKS3) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
@@ -4045,6 +4094,23 @@ static void screen_line(int page, int x, const char *hex) { send_line("WD:SCREEN
 // (see usb_line), so tools/lora_upload.py can read the finds while the phone stays linked.
 static void lora_emit_session(const char *line, void *ctx) { send_line_to((uint8_t)(uintptr_t)ctx, "%s", line); }
 static void cmd_lora(const char *arg) { lora_cmd(arg, lora_emit_session, (void *)(uintptr_t)s_cmd_src); }
+
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+/// `peer`: what the Heltec hears from a C5 on its wire (C5LINK.md).
+static void cmd_peer(void) {
+    peer_stats_t p;
+    peer_get(&p);
+    if (!p.heard) {
+        send_line("WD:PEER heard=0 gpio=%d bad=%lu", p.gpio, (unsigned long)p.bad);
+        return;
+    }
+    send_line("WD:PEER heard=1 gpio=%d age_s=%lu lines=%lu bad=%lu link=%d scan=%d aps=%lu a2=%lu a5=%lu best=%d bch=%u "
+              "sweeps=%lu seen=%lu live=%lu t=%d", p.gpio, (unsigned long)p.age_s, (unsigned long)p.lines,
+              (unsigned long)p.bad, p.rec.link, p.rec.scan, (unsigned long)p.rec.aps, (unsigned long)p.rec.a2,
+              (unsigned long)p.rec.a5, p.rec.best, (unsigned)p.rec.bch, (unsigned long)p.rec.sweeps,
+              (unsigned long)p.rec.seen, (unsigned long)p.rec.live, p.rec.temp);
+}
+#endif
 
 static void cmd_screen(void) {
     if (lcd_running()) { send_line("screen %s color (no mirror)", lcd_size()); return; }
@@ -4122,6 +4188,9 @@ static void cmd_help(void) {
     if (s_cp_caps[0]) send_line("  coproc        second radio  ·  coproc mode btc|wifi|off  (Bluetooth Classic, Wi-Fi 2.4 GHz)");
 #if CONFIG_WARDRIVEESP_HELTEC_V4_LORA
     send_line("  lora          LoRa finds  ·  lora dump  ·  lora recent  ·  lora clear  ·  lora on|off  ·  lora split <mt_s> <mc_s>");
+#endif
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+    send_line("  peer          the C5 wired to this board: heard, 2.4 / 5 GHz APs (C5LINK.md)");
 #endif
     send_line("  reboot        restart the board");
 }
@@ -4416,6 +4485,9 @@ static void exec_command(char *p) {
     else if (!strcmp(word, "lcd"))      cmd_lcd(rest);
     else if (!strcmp(word, "screen"))   cmd_screen();
     else if (!strcmp(word, "lora"))     cmd_lora(rest);
+#if CONFIG_WARDRIVEESP_HELTEC_V4_PEER
+    else if (!strcmp(word, "peer"))     cmd_peer();
+#endif
     else if (!strcmp(word, "coproc"))   cmd_coproc(rest);
     else if (!strcmp(word, "csi"))      cmd_csi(rest);
     else if (!strcmp(word, "sd"))       cmd_sd(rest, s_cmd_src, true);
@@ -5959,6 +6031,29 @@ static void modem_reset_stale(void) {
 #endif
 }
 
+#if PEER_TX
+// One line per sweep (scan_task) and one every 5 s otherwise (health_task), on UART0 TX. Leading CR LF ends any log
+// line in flight; uart_write_bytes holds the port for the whole write, so a log line can't land inside it.
+static uint32_t s_pr_sent_ms;
+static void peer_tx_line(void) {
+    if (!s_uart.up) return;
+    uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+    char body[200], out[216];
+    int n = snprintf(body, sizeof(body),
+                     "WDPEER v=1 link=%d scan=%d aps=%lu a2=%lu a5=%lu best=%d bch=%u sweeps=%lu seen=%lu live=%lu t=%d",
+                     host_linked() ? 1 : 0, s_streaming ? 1 : 0, (unsigned long)s_last_aps, (unsigned long)s_pr_last_a2,
+                     (unsigned long)s_pr_last_a5, s_pr_last_best, (unsigned)s_pr_last_bch, (unsigned long)s_sweeps,
+                     (unsigned long)apc_session(), (unsigned long)apc_live(now), (int)s_temp_c);
+    if (n <= 0 || n >= (int)sizeof(body)) return;
+    uint8_t x = 0;
+    for (int i = 0; i < n; i++) x ^= (uint8_t)body[i];
+    int m = snprintf(out, sizeof(out), "\r\n%s*%02X\r\n", body, x);
+    if (m > 0 && m < (int)sizeof(out)) uart_write_bytes(LINK_UART, out, (size_t)m);
+    s_pr_sent_ms = now;
+}
+static void peer_tx_tick(uint32_t now) { if (now - s_pr_sent_ms >= 5000) peer_tx_line(); }
+#endif
+
 static long stack_free(TaskHandle_t t) { return t ? (long)uxTaskGetStackHighWaterMark(t) : -1; }
 
 /// WD:HEALTH every 15 s while a host listens: memory, the least stack each task has had left (bytes), the link.
@@ -5976,6 +6071,9 @@ static void health_task(void *arg) {
         if ((s_has_batt || s_board == BOARD_WS_S3_TOUCH35 || s_board == BOARD_HELTEC_V4) && now - last_batt >= 30000) { last_batt = now; battery_read(); }   // the I2C gauge only (the S3 3.5: a battery can be plugged in later)
 #if COPROC
         coproc_tick(now);
+#endif
+#if PEER_TX
+        peer_tx_tick(now);
 #endif
         // The card mounts ~5 s after boot, often after an app already linked and got a header without WD:RUNS: tell it now.
         // The link header (WD:RUNS among it) goes out from the BLE host task, which drops lines on a busy link: say it

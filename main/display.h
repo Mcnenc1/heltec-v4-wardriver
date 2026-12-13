@@ -34,6 +34,16 @@ typedef struct {
     char     lora_last_type;  // 'M' / 'C'
     int16_t  lora_last_rssi;
     uint32_t lora_last_age_s;
+    // A second board on a wire (Heltec V4 + XIAO ESP32-C5, C5LINK.md): a page of its own when peer_built
+    bool     peer_built;      // the firmware listens for a C5
+    int      peer_gpio;       // on this pin
+    bool     peer_heard;      // a good line arrived since boot
+    uint32_t peer_age_s;      // seconds since the last one
+    bool     peer_link, peer_scan;
+    uint32_t peer_aps, peer_a2, peer_a5;   // last sweep: all, 2.4 GHz, 5 GHz
+    int16_t  peer_best;       // strongest AP last sweep, dBm (-127 = none)
+    uint8_t  peer_bch;        // and its channel
+    uint32_t peer_sweeps, peer_seen, peer_live;
 } display_status_t;
 
 typedef void (*display_fill_fn)(display_status_t *st);
@@ -45,7 +55,7 @@ void display_release(void);
 /// Panel geometry, before display_start(): 128x32 (default, the Poltergeist's) or 128x64 (the Heltec V4's).
 /// `flip` turns the picture 180 degrees for a panel mounted the other way up.
 void display_set_geometry(int w, int h, bool flip);
-/// 128x64 only: the next page (dashboard, LoRa when the board has it, channels, board). No effect on 128x32.
+/// 128x64 only: the next page (dashboard, LoRa and C5 when the board has them, channels, board). No effect on 128x32.
 void display_next_page(void);
 /// Splash, then the live dashboard on a low-priority task.
 void display_start(const char *board, const char *version, display_fill_fn fill);

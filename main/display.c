@@ -1,5 +1,5 @@
 // WardriveESP — 128x32 or 128x64 SSD1306 status screen over I2C (400 kHz): boot splash, live dashboard, alert banners.
-// 128x64 (Heltec WiFi LoRa 32 V4): three pages, cycled by the board's button: dashboard, channels, board.
+// 128x64 (Heltec WiFi LoRa 32 V4): pages cycled by the board's button: dashboard, LoRa, C5 (when built in), channels, board.
 // SPDX-License-Identifier: MIT
 
 #include <stdio.h>
@@ -41,8 +41,9 @@ static char s_alert_label[13];
 static uint32_t s_t0;
 static int s_h = 32;
 static bool s_flip;
-static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa (after the dashboard)
+static volatile uint8_t s_page;   // 128x64: 0 dashboard, 1 channels, 2 board, 3 LoRa, 4 C5 (3 and 4 after the dashboard)
 static volatile bool s_lora_page;   // the board has LoRa: its page is in the rotation
+static volatile bool s_peer_page;   // the board listens for a C5 on a wire: page 4, after LoRa
 
 // AP sightings: unique BSSIDs this session (open-addressed hash set), new ones per second, activity per channel.
 #define SEEN_N 1024
@@ -438,6 +439,50 @@ static void lora64(const display_status_t *st, uint32_t now) {
     if (st->lora_up && !st->lora_stored) text(126 - text_w("RAM", 1), 56, "RAM", 1, true);
 }
 
+// A C5 on a wire (C5LINK.md): its last sweep (big), the 2.4 / 5 GHz split, the strongest AP, and whether it's linked
+// and sweeping. Never heard: which wire to check. Gone quiet: how long ago, over the last numbers it sent.
+#define PEER_STALE_S 15
+static void peer64(const display_status_t *st, uint32_t now) {
+    memset(s_fb, 0, W * H / 8);
+    char buf[32];
+    header(st, now);
+    if (!st->peer_heard) {
+        text(0, 12, "C5 NOT HEARD", 1, true);
+        text(0, 24, "WIRE C5 D6 (TX) TO", 1, true);
+        snprintf(buf, sizeof(buf), "HELTEC GPIO%d", st->peer_gpio);
+        text(0, 33, buf, 1, true);
+        text(0, 45, "C5 NEEDS THE C5LINK", 1, true);
+        text(0, 54, "FIRMWARE", 1, true);
+        return;
+    }
+    bool stale = st->peer_age_s >= PEER_STALE_S;
+    int right = big_number(0, 12, st->peer_aps < 10000 ? st->peer_aps : 9999) + 6;
+    if (right < 44) right = 44;
+    text(right, 12, "C5 APS", 1, true);
+    text(right, 21, "LAST SWEEP", 1, true);
+    snprintf(buf, sizeof(buf), "5G %lu", (unsigned long)st->peer_a5);
+    text(0, 31, buf, 1, true);
+    snprintf(buf, sizeof(buf), "2.4G %lu", (unsigned long)st->peer_a2);
+    text(126 - text_w(buf, 1), 31, buf, 1, true);
+    if (st->peer_aps && st->peer_best > -127) snprintf(buf, sizeof(buf), "BEST %dDBM CH%u", st->peer_best, st->peer_bch);
+    else snprintf(buf, sizeof(buf), "BEST --");
+    text(0, 40, buf, 1, true);
+    snprintf(buf, sizeof(buf), "SEEN %lu  SW %lu", (unsigned long)st->peer_seen, (unsigned long)st->peer_sweeps);
+    text(0, 48, buf, 1, true);
+    const char *l;
+    if (stale) {
+        uint32_t a = st->peer_age_s;
+        if (a < 60) snprintf(buf, sizeof(buf), "C5 QUIET %luS", (unsigned long)a);
+        else if (a < 3600) snprintf(buf, sizeof(buf), "C5 QUIET %luM", (unsigned long)(a / 60));
+        else snprintf(buf, sizeof(buf), "C5 QUIET %luH", (unsigned long)(a / 3600));
+        l = buf;
+    } else {
+        l = !st->peer_link ? "C5 WAITING FOR PHONE" : st->peer_scan ? "C5 SCANNING" : "C5 LINKED";
+    }
+    text(0, 56, l, 1, true);
+    if (!stale && st->peer_scan && (now / 500) & 1) fill(text_w(l, 1) + 3, 58, 3, 3, true);
+}
+
 // Firmware update: "FLASHING" over the big percent, a striped bar filling underneath with a bright gap running
 // through what's done (it keeps moving while bytes arrive), "KEEP POWER" beside the number. Installing blinks.
 static void update_screen(const display_status_t *st, uint32_t now) {
@@ -490,6 +535,7 @@ static void display_task(void *arg) {
         memset(&st, 0, sizeof(st));
         if (s_fill) s_fill(&st);
         s_lora_page = st.lora_built;
+        s_peer_page = st.peer_built;
         if (st.ble || st.usb) last_linked = now;
 
         if (now - last_decay >= 1000) {   // activity fades; a new second's slot starts at zero
@@ -522,6 +568,7 @@ static void display_task(void *arg) {
             if (H == 64) {
                 if (now - s_t0 < 2000) splash64(now - s_t0);
                 else if (s_page == 3 && st.lora_built) lora64(&st, now);
+                else if (s_page == 4 && st.peer_built) peer64(&st, now);
                 else if (s_page == 1) channels64(&st, now);
                 else if (s_page == 2) board64(&st, now);
                 else dashboard64(&st, now);
@@ -608,9 +655,10 @@ void display_set_geometry(int w, int h, bool flip) {
 
 void display_next_page(void) {
     if (!s_task || H != 64) return;
-    // dashboard, LoRa (when there is one), channels, board
-    if (s_page == 0) s_page = s_lora_page ? 3 : 1;
-    else if (s_page == 3) s_page = 1;
+    // dashboard, LoRa (when there is one), C5 (when listening for one), channels, board
+    if (s_page == 0) s_page = s_lora_page ? 3 : s_peer_page ? 4 : 1;
+    else if (s_page == 3) s_page = s_peer_page ? 4 : 1;
+    else if (s_page == 4) s_page = 1;
     else s_page = (uint8_t)((s_page + 1) % 3);
 }
 

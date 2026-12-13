@@ -1,0 +1,6 @@
+# XIAO ESP32-C5 wired to a Heltec V4 (C5LINK.md): a status line on UART0 TX (D6, GPIO 11) after every sweep,
+# for the Heltec's C5 page. Build: idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.c5link" set-target esp32c5
+CONFIG_WARDRIVEESP_PEER_TX=y
+# sdkconfig.defaults points the GPS at the Heltec's GNSS port (GPIO 39 / 38), which a C5 doesn't have: the stock pin.
+CONFIG_WARDRIVEESP_GPS_RX_GPIO=4
+CONFIG_WARDRIVEESP_GPS_TX_GPIO=-1

@@ -107,6 +107,31 @@ config WARDRIVEESP_LORA_MAX_NODES
     range 48 400
     depends on WARDRIVEESP_HELTEC_V4_LORA
 
+config WARDRIVEESP_HELTEC_V4_PEER
+    bool "Heltec V4: show a second board (XIAO ESP32-C5) wired to a GPIO"
+    default y
+    depends on WARDRIVEESP_HELTEC_V4
+    help
+        Listens on one GPIO for the status line a WardriveESP C5 built with WARDRIVEESP_PEER_TX sends after
+        every sweep, and shows its 2.4 / 5 GHz counts on a screen page of its own. Receive only. See C5LINK.md.
+
+config WARDRIVEESP_HELTEC_V4_PEER_RX_GPIO
+    int "Heltec V4: GPIO wired to the C5's TX (D6)"
+    default 47
+    depends on WARDRIVEESP_HELTEC_V4_PEER
+    help
+        47 is on the left header and unused by this firmware (screen, LoRa, battery, LED, button and the GNSS
+        connector all use other pins).
+
+config WARDRIVEESP_PEER_TX
+    bool "Send a status line after every sweep on the console UART TX (for a Heltec V4's screen)"
+    default n
+    depends on !WARDRIVEESP_HELTEC_V4
+    help
+        For a board wired to a Heltec V4 running this firmware (a XIAO ESP32-C5: TX is D6, GPIO 11). One line per
+        Wi-Fi sweep and one every 5 s when idle, at the console's baud rate: APs, 2.4 / 5 GHz split, strongest
+        AP, sweeps, unique APs. Nothing else changes. Off by default: other boards keep their console as it was.
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

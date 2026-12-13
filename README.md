@@ -49,7 +49,8 @@ The ready-built images are single files, written at address **0x0**:
 
 | Image | What it does |
 |---|---|
-| `release/wardrive-machine-heltec-v4-lora.bin` | **Recommended.** Wi-Fi and Bluetooth at once (the hybrid below) plus LoRa wardriving |
+| `release/wardrive-machine-heltec-v4-lora-c5.bin` | **Recommended.** The LoRa image below, plus a screen page for a XIAO ESP32-C5 wired to the board ([C5LINK.md](C5LINK.md)). Works the same with no C5 |
+| `release/wardrive-machine-heltec-v4-lora.bin` | Wi-Fi and Bluetooth at once (the hybrid below) plus LoRa wardriving |
 | `release/wardrive-machine-heltec-v4-hybrid.bin` | Wi-Fi and Bluetooth at once, no LoRa |
 | `release/wardrive-machine-heltec-v4-merged.bin` | The first release: Wi-Fi, or Bluetooth when the app switches modes |
 
@@ -72,6 +73,9 @@ esptool --chip esp32s3 -p <PORT> -b 460800 write_flash 0x0 release/wardrive-mach
 `<PORT>` is something like `/dev/cu.usbmodem1101` on a Mac, `/dev/ttyACM0` on Linux, or `COM5` on Windows.
 
 You'll see the **WARDRIVE MACHINE** splash, then `NO LINK` until a phone links.
+
+A second board for 5 GHz: `release/wardrive-machine-xiao-c5-link.bin` goes on a **Seeed XIAO ESP32-C5** (not the
+Heltec) wired to the Heltec; see [C5LINK.md](C5LINK.md).
 
 ## Use it with the iPhone
 

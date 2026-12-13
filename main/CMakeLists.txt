@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "wardrive_bridge.c" "display.c" "lcd.c" "lcd_draw.c" "apcount.c" "sdrun.c" "lora.c"
+    SRCS "wardrive_bridge.c" "display.c" "lcd.c" "lcd_draw.c" "apcount.c" "sdrun.c" "lora.c" "peer.c"
     INCLUDE_DIRS "."
     REQUIRES bt esp_lcd esp_wifi esp_event esp_netif nvs_flash esp_timer driver esp_driver_uart esp_driver_usb_serial_jtag esp_driver_tsens
              esp_driver_gpio esp_driver_i2c esp_adc esp_driver_rmt esp_driver_spi esp_driver_ledc
