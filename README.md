@@ -126,7 +126,28 @@ most this often*. Build it with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.default
 - **Power.** A 1S LiPo on the JST connector charges over USB-C, and the battery level shows in the app. Any USB
   power bank also works.
 - **5 GHz.** The ESP32-S3 radio is 2.4 GHz only. For 5 GHz, add an ESP32-C5 board running stock WardriveESP
-  alongside the Heltec. The app treats it as one more linked board.
+  alongside the Heltec, and the app treats it as one more linked board. Or build the
+  [CYD + C5 cluster](#cyd--c5-cluster-dual-band-touchscreen): three C5s behind one touchscreen.
+
+## CYD + C5 cluster (dual-band, touchscreen)
+
+The [`cyd-c5-hub/`](cyd-c5-hub/) folder is a second build in this repo: a **Cheap Yellow Display** running **three
+ESP32-C5 boards** as one 2.4 + 5 GHz wardriver.
+
+- **The C5s:** one scans 2.4 GHz, and the other two split 5 GHz. They send their finds to the CYD over ESP-NOW and
+  need only 5V and GND, no data wires.
+- **The CYD:** shows a live dashboard, per-node controls and a list of the latest networks on its touchscreen, plus
+  the Wardriver Wizard boot animation.
+- **The app:** sees the CYD as **one WardriveESP board**, so it GPS-tags everything from all three radios. Run it
+  next to the Heltec for Bluetooth.
+
+```
+ C5 2.4 GHz ─┐
+ C5 5G low  ─┼─ ESP-NOW ─► CYD (touchscreen) ─► BLE ─► iPhone (Wardrive Go)
+ C5 5G high ─┘
+```
+
+Ready-to-flash images, wiring, the 18650 power setup and build steps are in **[cyd-c5-hub/README.md](cyd-c5-hub/README.md)**.
 
 ## Good to know
 
